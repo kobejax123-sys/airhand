@@ -376,8 +376,8 @@
             <span>创建桌面快捷方式</span>
           </label>
           <label class="chk" id="lblVdd" style="grid-column: 1 / -1;">
-            <input type="checkbox" id="chkVdd" checked />
-            <span>安装虚拟显示器驱动（支持关屏远程控制与防窥模式）</span>
+            <input type="checkbox" id="chkVdd" />
+            <span id="lblVddText">安装虚拟显示器驱动（支持关屏远程控制与防窥模式）</span>
           </label>
         </div>
       </div>
@@ -495,6 +495,18 @@ function updateVddAvailability() {
   const allUsers = document.getElementById("chkAllUsers").checked;
   const chkVdd = document.getElementById("chkVdd");
   const lblVdd = document.getElementById("lblVdd");
+  const lblVddText = document.getElementById("lblVddText");
+  const vddInstalled = !!(state && state.vddInstalled);
+  const vddForeign = !!(state && state.vddForeign);
+
+  if (vddInstalled) {
+    lblVddText.textContent = "安装虚拟显示器驱动（已安装，勾选可检查更新或修复）";
+  } else if (vddForeign) {
+    lblVddText.textContent = "安装虚拟显示器驱动（检测到已安装同类驱动，将自动跳过）";
+  } else {
+    lblVddText.textContent = "安装虚拟显示器驱动（支持关屏远程控制与防窥模式）";
+  }
+
   if (!allUsers) {
     chkVdd.checked = false;
     chkVdd.disabled = true;
@@ -502,7 +514,7 @@ function updateVddAvailability() {
   } else {
     chkVdd.disabled = false;
     lblVdd.classList.remove("disabled");
-    if (state && state.vddInstalled) chkVdd.checked = true;
+    chkVdd.checked = !vddInstalled && !vddForeign;
   }
 }
 
