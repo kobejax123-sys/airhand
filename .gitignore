@@ -2,6 +2,7 @@ target/
 node_modules/
 client/dist/
 client/src-tauri/gen/
+client/src-tauri/windows/airhand-uninstall.exe
 *.log
 web/.env
 .DS_Store

@@ -1,0 +1,664 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Airhand</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #0a0f1d;
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+    color: #eef3ff;
+  }
+  .shell {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background:
+      radial-gradient(460px 280px at 14% -8%, rgba(0, 178, 255, 0.24), transparent 62%),
+      radial-gradient(420px 260px at 94% 108%, rgba(0, 232, 255, 0.16), transparent 60%),
+      linear-gradient(165deg, #10182b 0%, #0a0f1d 100%);
+    border: 1px solid rgba(140, 205, 255, 0.16);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .shell.uninstall-tone {
+    background:
+      radial-gradient(460px 280px at 14% -8%, rgba(0, 178, 255, 0.18), transparent 62%),
+      radial-gradient(420px 260px at 94% 108%, rgba(255, 93, 108, 0.14), transparent 60%),
+      linear-gradient(165deg, #10182b 0%, #0a0f1d 100%);
+  }
+  .titlebar {
+    height: 44px;
+    padding: 0 12px 0 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+  .drag-area {
+    flex: 1;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: rgba(214, 228, 255, 0.76);
+    font-weight: 500;
+    cursor: default;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #00d8ff;
+    box-shadow: 0 0 8px #00d8ff;
+    flex-shrink: 0;
+  }
+  .uninstall-tone .dot {
+    background: #ff6b7a;
+    box-shadow: 0 0 8px #ff6b7a;
+  }
+  .win-btns { display: flex; gap: 4px; }
+  .win-btn {
+    width: 30px;
+    height: 28px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: rgba(220, 232, 255, 0.68);
+    font-size: 13px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 0.15s, color 0.15s;
+  }
+  .win-btn:hover { background: rgba(255, 255, 255, 0.09); color: #fff; }
+  .win-btn.close:hover { background: rgba(229, 72, 77, 0.85); color: #fff; }
+
+  .content {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 0 28px 18px;
+  }
+  .view {
+    width: 100%;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+  }
+  .view.active { display: flex; }
+
+  .icon-halo {
+    position: relative;
+    width: 78px;
+    height: 78px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .icon-halo::before {
+    content: "";
+    position: absolute;
+    inset: -16px;
+    border-radius: 50%;
+    background: radial-gradient(circle, rgba(0, 168, 255, 0.34), transparent 68%);
+  }
+  .icon-halo svg {
+    position: relative;
+    z-index: 1;
+    width: 74px;
+    height: 74px;
+    filter: drop-shadow(0 12px 24px rgba(0, 72, 210, 0.45));
+  }
+  h1 {
+    margin-top: 12px;
+    font-size: 23px;
+    font-weight: 600;
+    letter-spacing: 0.3px;
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+  .badge {
+    padding: 2px 8px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: #7ee8ff;
+    background: rgba(0, 195, 255, 0.14);
+    border: 1px solid rgba(0, 210, 255, 0.28);
+    border-radius: 999px;
+  }
+  .sub {
+    margin-top: 6px;
+    font-size: 12.5px;
+    color: rgba(190, 208, 240, 0.75);
+    text-align: center;
+  }
+  .btn-row {
+    margin-top: 18px;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    justify-content: center;
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 42px;
+    padding: 0 26px;
+    border: none;
+    border-radius: 12px;
+    font-size: 14.5px;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    font-family: inherit;
+    transition: transform 0.12s, filter 0.15s, background 0.15s;
+  }
+  .btn:active { transform: scale(0.98); }
+  .btn-primary {
+    min-width: 210px;
+    color: #fff;
+    background: linear-gradient(135deg, #00b0ff 0%, #0066ff 100%);
+    box-shadow: 0 10px 24px rgba(0, 118, 255, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  }
+  .btn-primary:hover { filter: brightness(1.07); }
+  .btn-secondary {
+    color: #d7e4ff;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.13);
+  }
+  .btn-secondary:hover { background: rgba(255, 255, 255, 0.13); }
+  .btn-danger {
+    min-width: 164px;
+    color: #fff;
+    background: linear-gradient(135deg, #ff5d6c 0%, #d93648 100%);
+    box-shadow: 0 8px 22px rgba(229, 72, 77, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  }
+  .btn-danger:hover { filter: brightness(1.06); }
+
+  .card {
+    margin-top: 16px;
+    width: 100%;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid rgba(255, 255, 255, 0.085);
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .path-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: rgba(215, 227, 250, 0.85);
+  }
+  .path-input {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 8px;
+    padding: 4px 6px 4px 10px;
+    min-width: 0;
+  }
+  .path-input input {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: #e6efff;
+    font-size: 11.5px;
+    font-family: inherit;
+    user-select: text;
+  }
+  .path-input.readonly { opacity: 0.72; }
+  .mini-btn {
+    padding: 3px 9px;
+    border-radius: 6px;
+    border: none;
+    background: rgba(255, 255, 255, 0.1);
+    color: #b8dcff;
+    font-size: 11.5px;
+    cursor: pointer;
+    font-family: inherit;
+    flex-shrink: 0;
+  }
+  .mini-btn:hover { background: rgba(255, 255, 255, 0.16); }
+
+  .check-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 12px;
+  }
+  label.chk {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    cursor: pointer;
+    font-size: 12px;
+    color: rgba(216, 228, 250, 0.88);
+    line-height: 1.35;
+  }
+  label.chk.disabled { opacity: 0.45; cursor: not-allowed; }
+  label.chk input {
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    margin-top: 1px;
+    border-radius: 5px;
+    border: 1.5px solid rgba(180, 205, 245, 0.45);
+    background: rgba(0, 0, 0, 0.25);
+    cursor: inherit;
+    flex-shrink: 0;
+  }
+  label.chk input:checked {
+    border-color: transparent;
+    background:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23ffffff' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round' d='M3.8 8.2 6.7 11 12.2 5.2'/%3E%3C/svg%3E") center / 16px 16px no-repeat,
+      linear-gradient(135deg, #00aeff, #0066ff);
+  }
+  .chk-stack { display: flex; flex-direction: column; gap: 2px; }
+  .chk-desc { font-size: 11px; color: rgba(176, 194, 228, 0.66); }
+
+  .error-banner {
+    margin-top: 10px;
+    width: 100%;
+    padding: 7px 12px;
+    border-radius: 8px;
+    font-size: 12px;
+    color: #ffb3ba;
+    background: rgba(255, 93, 108, 0.12);
+    border: 1px solid rgba(255, 93, 108, 0.3);
+    text-align: center;
+    display: none;
+  }
+  .error-banner.show { display: block; }
+
+  .progress-wrap {
+    margin-top: 24px;
+    width: 340px;
+    height: 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    overflow: hidden;
+  }
+  .progress-bar {
+    height: 100%;
+    width: 38%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #00e0ff, #0066ff, #00e0ff);
+    background-size: 200% 100%;
+    animation: slide 1.3s ease-in-out infinite;
+  }
+  .uninstall-tone .progress-bar {
+    background: linear-gradient(90deg, #ff7a85, #d93648, #ff7a85);
+    background-size: 200% 100%;
+  }
+  @keyframes slide {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(300%); }
+  }
+  .done-mark {
+    margin-top: 12px;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: rgba(53, 212, 154, 0.14);
+    border: 1px solid rgba(53, 212, 154, 0.38);
+    color: #4ae3aa;
+    font-size: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+</style>
+</head>
+<body>
+<div id="shell" class="shell">
+  <div class="titlebar">
+    <div id="dragArea" class="drag-area">
+      <span class="dot"></span>
+      <span id="winTitle">Airhand 安装程序</span>
+    </div>
+    <div class="win-btns">
+      <button class="win-btn" id="btnMin" title="最小化">—</button>
+      <button class="win-btn close" id="btnClose" title="关闭">✕</button>
+    </div>
+  </div>
+
+  <div class="content">
+    <!-- 1. 安装 / 升级页 -->
+    <div id="viewInstall" class="view">
+      <div class="icon-halo" id="heroIcon1"></div>
+      <h1>Airhand <span class="badge" id="verBadge">v0.4.0</span></h1>
+      <div class="sub" id="installSub">低延迟远程桌面 · 支持系统服务、硬件编解码与端到端加密</div>
+
+      <div class="btn-row">
+        <button class="btn btn-primary" id="btnInstall">立即安装</button>
+        <button class="btn btn-secondary" id="btnToUninstall" style="display:none">卸载</button>
+      </div>
+
+      <div class="card">
+        <div class="path-row">
+          <span>安装位置</span>
+          <div class="path-input" id="pathWrap">
+            <input id="inputDir" type="text" />
+            <button class="mini-btn" id="btnBrowse">更改</button>
+          </div>
+        </div>
+        <div class="check-grid">
+          <label class="chk" id="lblAllUsers">
+            <input type="checkbox" id="chkAllUsers" />
+            <span>为所有用户安装（支持锁屏/UAC）</span>
+          </label>
+          <label class="chk">
+            <input type="checkbox" id="chkDesktop" checked />
+            <span>创建桌面快捷方式</span>
+          </label>
+          <label class="chk" id="lblVdd" style="grid-column: 1 / -1;">
+            <input type="checkbox" id="chkVdd" checked />
+            <span>安装虚拟显示器驱动（支持关屏远程控制与防窥模式）</span>
+          </label>
+        </div>
+      </div>
+      <div id="installErr" class="error-banner"></div>
+    </div>
+
+    <!-- 2. 卸载确认页 -->
+    <div id="viewUninstall" class="view">
+      <div class="icon-halo" id="heroIcon2"></div>
+      <h1>确认卸载 Airhand？</h1>
+      <div class="sub" id="uninstallSub">将停止系统服务并移除程序本体、快捷方式与启动项</div>
+
+      <div class="card" style="gap: 12px; padding: 14px 16px;">
+        <label class="chk">
+          <input type="checkbox" id="chkDeleteData" />
+          <div class="chk-stack">
+            <span>同时删除配置文件与个人数据</span>
+            <span class="chk-desc">不勾选将保留 config.toml（控制码、我的设备、主题及服务器设置）</span>
+          </div>
+        </label>
+        <label class="chk" id="lblRemoveVdd" style="display:none;">
+          <input type="checkbox" id="chkRemoveVdd" />
+          <div class="chk-stack">
+            <span>同时移除虚拟显示器驱动</span>
+            <span class="chk-desc">用于关屏远程与防窥模式，重装时可随时重新安装</span>
+          </div>
+        </label>
+      </div>
+
+      <div id="uninstallErr" class="error-banner"></div>
+      <div class="btn-row" style="margin-top: 20px;">
+        <button class="btn btn-secondary" id="btnCancelUninstall">取消</button>
+        <button class="btn btn-danger" id="btnConfirmUninstall">确认卸载</button>
+      </div>
+    </div>
+
+    <!-- 3. 处理中 -->
+    <div id="viewWorking" class="view">
+      <div class="icon-halo" id="heroIcon3"></div>
+      <h1 id="workingTitle">正在安装 Airhand…</h1>
+      <div class="sub" id="workingSub">正在写入程序文件并配置系统服务，请稍候</div>
+      <div class="progress-wrap"><div class="progress-bar"></div></div>
+    </div>
+
+    <!-- 4. 完成页 -->
+    <div id="viewDone" class="view">
+      <div class="icon-halo" id="heroIcon4"></div>
+      <div class="done-mark">✓</div>
+      <h1 id="doneTitle" style="margin-top:10px;">安装完成</h1>
+      <div class="sub" id="doneSub">Airhand 已准备就绪</div>
+      <div class="btn-row" style="margin-top: 20px;">
+        <button class="btn btn-primary" id="btnLaunch" style="display:none;">立即启动</button>
+        <button class="btn btn-secondary" id="btnFinish">完成</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+function makeLogoSvg(p) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="${p}-bg" x1="0.08" y1="0.04" x2="0.92" y2="0.96">
+      <stop offset="0" stop-color="#0099FF"/><stop offset="0.48" stop-color="#0066FF"/><stop offset="1" stop-color="#003ED6"/>
+    </linearGradient>
+    <radialGradient id="${p}-cyan" cx="0.14" cy="0.88" r="0.82">
+      <stop offset="0" stop-color="#00F0FF" stop-opacity="0.72"/><stop offset="0.48" stop-color="#00C8FF" stop-opacity="0.28"/><stop offset="1" stop-color="#0099FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="${p}-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.58"/><stop offset="1" stop-color="#60A5FA" stop-opacity="0.42"/>
+    </linearGradient>
+    <linearGradient id="${p}-wl" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#EEF7FF"/></linearGradient>
+    <linearGradient id="${p}-wr" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#D4ECFF"/><stop offset="1" stop-color="#A6D5FF"/></linearGradient>
+    <clipPath id="${p}-clip"><path d="M 476 422 C 476 410 490 406 498 414 L 784 676 C 794 685 788 700 774 700 L 648 700 L 712 838 C 716 846 712 856 704 860 L 652 884 C 644 888 634 884 630 876 L 566 738 L 494 804 C 484 812 468 806 468 792 L 468 428 Z"/></clipPath>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#${p}-bg)"/>
+  <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#${p}-cyan)"/>
+  <rect x="39" y="39" width="946" height="946" rx="217" fill="none" stroke="url(#${p}-rim)" stroke-width="16"/>
+  <g fill="none" stroke="#FFFFFF" stroke-linecap="round">
+    <path d="M 328 462 A 154 154 0 0 1 516 274" stroke-width="52" stroke-opacity="0.98"/>
+    <path d="M 224 490 A 262 262 0 0 1 544 170" stroke-width="52" stroke-opacity="0.62"/>
+  </g>
+  <g clip-path="url(#${p}-clip)">
+    <rect x="440" y="390" width="380" height="520" fill="url(#${p}-wl)"/>
+    <polygon points="476,418 820,418 820,910 676,910 572,684" fill="url(#${p}-wr)"/>
+  </g>
+</svg>`;
+}
+["heroIcon1", "heroIcon2", "heroIcon3", "heroIcon4"].forEach((id, idx) => {
+  document.getElementById(id).innerHTML = makeLogoSvg("ag" + idx);
+});
+
+function send(msg) {
+  window.ipc.postMessage(JSON.stringify(msg));
+}
+
+document.getElementById("dragArea").addEventListener("mousedown", e => {
+  if (e.button === 0) send({ cmd: "drag" });
+});
+document.getElementById("btnMin").onclick = () => send({ cmd: "minimize" });
+document.getElementById("btnClose").onclick = () => send({ cmd: "close" });
+
+let state = null;
+let previousView = "install";
+
+function showView(name, toneUninstall = false) {
+  ["viewInstall", "viewUninstall", "viewWorking", "viewDone"].forEach(id => {
+    document.getElementById(id).classList.remove("active");
+  });
+  document.getElementById(name).classList.add("active");
+  document.getElementById("shell").classList.toggle("uninstall-tone", toneUninstall);
+}
+
+function updateVddAvailability() {
+  const allUsers = document.getElementById("chkAllUsers").checked;
+  const chkVdd = document.getElementById("chkVdd");
+  const lblVdd = document.getElementById("lblVdd");
+  if (!allUsers) {
+    chkVdd.checked = false;
+    chkVdd.disabled = true;
+    lblVdd.classList.add("disabled");
+  } else {
+    chkVdd.disabled = false;
+    lblVdd.classList.remove("disabled");
+    if (state && state.vddInstalled) chkVdd.checked = true;
+  }
+}
+
+function setErr(elId, msg) {
+  const el = document.getElementById(elId);
+  if (msg) {
+    el.textContent = msg;
+    el.classList.add("show");
+  } else {
+    el.textContent = "";
+    el.classList.remove("show");
+  }
+}
+
+window.__INIT_STATE__ = function(s) {
+  state = s;
+  document.getElementById("verBadge").textContent = "v" + s.appVersion;
+
+  const chkAll = document.getElementById("chkAllUsers");
+  const inputDir = document.getElementById("inputDir");
+  const btnBrowse = document.getElementById("btnBrowse");
+  const pathWrap = document.getElementById("pathWrap");
+
+  if (s.mode === "uninstall") {
+    document.getElementById("winTitle").textContent = "Airhand 卸载程序 · v" + (s.installedVersion || s.appVersion);
+    document.getElementById("lblRemoveVdd").style.display = s.vddInstalled ? "flex" : "none";
+    document.getElementById("btnCancelUninstall").onclick = () => send({ cmd: "close" });
+    previousView = "uninstall";
+    showView("viewUninstall", true);
+    return;
+  }
+
+  if (s.installed) {
+    const isSame = s.installedVersion === s.appVersion;
+    document.getElementById("winTitle").textContent = "Airhand 安装程序";
+    document.getElementById("installSub").textContent =
+      `已检测到本机安装（v${s.installedVersion || "?"}），升级将保留控制码、我的设备与全部配置`;
+    document.getElementById("btnInstall").textContent = isSame ? "重新安装" : "立即升级至 v" + s.appVersion;
+    document.getElementById("btnToUninstall").style.display = "inline-flex";
+
+    chkAll.checked = s.existingMode !== "currentUser";
+    chkAll.disabled = true;
+    document.getElementById("lblAllUsers").classList.add("disabled");
+    inputDir.value = s.existingDir || (chkAll.checked ? s.defaultAllUsersDir : s.defaultCurrentUserDir);
+    inputDir.readOnly = true;
+    pathWrap.classList.add("readonly");
+    btnBrowse.style.display = "none";
+  } else {
+    chkAll.checked = true;
+    inputDir.value = s.defaultAllUsersDir;
+  }
+
+  updateVddAvailability();
+  previousView = "install";
+  showView("viewInstall", false);
+};
+
+document.getElementById("chkAllUsers").onchange = () => {
+  if (!state || state.installed) return;
+  const allUsers = document.getElementById("chkAllUsers").checked;
+  document.getElementById("inputDir").value = allUsers
+    ? state.defaultAllUsersDir
+    : state.defaultCurrentUserDir;
+  updateVddAvailability();
+  setErr("installErr", "");
+};
+
+document.getElementById("btnBrowse").onclick = () => {
+  send({
+    cmd: "pickFolder",
+    initial: document.getElementById("inputDir").value
+  });
+};
+
+window.__ON_FOLDER_PICKED__ = function(path) {
+  if (!path) return;
+  const leaf = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+  document.getElementById("inputDir").value =
+    leaf && leaf.toLowerCase() === "airhand" ? path : path.replace(/[\\/]+$/, "") + "\\Airhand";
+  setErr("installErr", "");
+};
+
+document.getElementById("btnInstall").onclick = () => {
+  setErr("installErr", "");
+  const allUsers = document.getElementById("chkAllUsers").checked;
+  const installDir = document.getElementById("inputDir").value;
+  const desktopShortcut = document.getElementById("chkDesktop").checked;
+  const installVdd = allUsers && document.getElementById("chkVdd").checked;
+
+  document.getElementById("workingTitle").textContent =
+    state && state.installed ? "正在升级 Airhand…" : "正在安装 Airhand…";
+  document.getElementById("workingSub").textContent =
+    "正在写入程序文件并配置系统服务与驱动，请稍候";
+  showView("viewWorking", false);
+  send({
+    cmd: "startInstall",
+    allUsers,
+    installDir,
+    desktopShortcut,
+    installVdd
+  });
+};
+
+document.getElementById("btnToUninstall").onclick = () => {
+  document.getElementById("winTitle").textContent =
+    "Airhand 卸载程序 · v" + (state.installedVersion || state.appVersion);
+  document.getElementById("lblRemoveVdd").style.display = state.vddInstalled ? "flex" : "none";
+  document.getElementById("btnCancelUninstall").onclick = () => {
+    document.getElementById("winTitle").textContent = "Airhand 安装程序";
+    showView("viewInstall", false);
+  };
+  showView("viewUninstall", true);
+};
+
+document.getElementById("btnConfirmUninstall").onclick = () => {
+  setErr("uninstallErr", "");
+  document.getElementById("workingTitle").textContent = "正在卸载 Airhand…";
+  document.getElementById("workingSub").textContent = "正在停止系统服务并清理程序文件，请稍候";
+  showView("viewWorking", true);
+  send({
+    cmd: "startUninstall",
+    deleteData: document.getElementById("chkDeleteData").checked,
+    removeVdd: document.getElementById("chkRemoveVdd").checked
+  });
+};
+
+document.getElementById("btnFinish").onclick = () => send({ cmd: "close" });
+document.getElementById("btnLaunch").onclick = () => send({ cmd: "launchAndClose" });
+
+window.__ON_JOB_DONE__ = function(res) {
+  if (!res.ok) {
+    if (res.kind === "uninstall") {
+      setErr("uninstallErr", res.message || "卸载未完成");
+      showView("viewUninstall", true);
+    } else {
+      setErr("installErr", res.message || "安装未完成");
+      showView("viewInstall", false);
+    }
+    return;
+  }
+
+  if (res.kind === "uninstall") {
+    document.getElementById("doneTitle").textContent = "卸载完成";
+    document.getElementById("doneSub").textContent = res.deletedData
+      ? "Airhand 及个人配置数据已全部移除"
+      : "程序已卸载，您的配置文件（config.toml）已保留";
+    document.getElementById("btnLaunch").style.display = "none";
+    showView("viewDone", false);
+  } else {
+    document.getElementById("doneTitle").textContent =
+      state && state.installed ? "升级完成" : "安装完成";
+    document.getElementById("doneSub").textContent = "Airhand 已安装就绪，现在可以开始远程连接";
+    document.getElementById("btnLaunch").style.display = "inline-flex";
+    showView("viewDone", false);
+  }
+};
+</script>
+</body>
+</html>

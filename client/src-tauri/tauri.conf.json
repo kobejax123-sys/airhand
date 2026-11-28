@@ -28,6 +28,11 @@
       "nsis": {
         "installMode": "both",
         "languages": ["SimpChinese", "English"],
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "windows/header.bmp",
+        "sidebarImage": "windows/sidebar.bmp",
+        "uninstallerHeaderImage": "windows/header.bmp",
         "installerHooks": "./windows/hooks.nsh"
       }
     }
