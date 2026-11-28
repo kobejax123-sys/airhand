@@ -45,7 +45,7 @@ function fakePopout(w: number, h: number) {
 function sessionHarness(connect?: (code: string, resume: any, opts: any) => Promise<any>) {
   const source = fs.readFileSync(new URL("../src/lib/session.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
-  const js = stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nglobalThis.RemoteSession = RemoteSession;";
+  const js = stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nglobalThis.RemoteSession = RemoteSession; globalThis.formatDuration = formatDuration;";
   let sink: any;
   let resolve: (value: any) => void = () => {};
   const calls: any[] = [];
@@ -87,10 +87,10 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {} }, frames: [{ w: 16, h: 9 }],
     input: { reset() {} },
     cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null,
-    onlineAt: -1, attemptAt: 0, retries: 0, dismissedTips: new Set(),
+    onlineAt: -1, attemptAt: 0, retries: 0, connectedAt: null, dismissedTips: new Set(),
     emit() {}, syncAudio() {}, syncMic() {}, applySyncState() {}, onConnected() { calls.push("connected"); },
   });
-  return { session, calls, timers, store: storeState, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
+  return { session, calls, timers, store: storeState, formatDuration: sandbox.formatDuration, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
 }
 
 test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8", () => {
@@ -699,4 +699,53 @@ test("对方电脑被标记成 Windows To Go 的提示：不盖住别的提示�
   other.onEvent({ type: "notice", notice: { kind: "noDisplays" } });
   other.onEvent({ type: "notice", notice: { kind: "windowsToGo" } });
   assert.equal(other.notice?.kind, "noDisplays");
+});
+
+test("formatDuration 按 MM:SS 和 H:MM:SS 格式化已连接时长", () => {
+  const h = sessionHarness();
+  assert.equal(h.formatDuration(0), "00:00");
+  assert.equal(h.formatDuration(9_900), "00:09");
+  assert.equal(h.formatDuration(323_000), "05:23");
+  assert.equal(h.formatDuration(3_600_000), "1:00:00");
+  assert.equal(h.formatDuration(45_296_000), "12:34:56");
+  assert.equal(h.formatDuration(-500), "00:00");
+});
+
+test("已连接时长在 hello 时开始计时，断开或重连后清零并重新计时", () => {
+  const h = sessionHarness();
+  const s = h.session;
+  s.syncAudio = () => {};
+  s.syncMic = () => {};
+  s.input = { mode: "auto", reset() {} };
+  s.layout = () => {};
+  s.updateView = () => {};
+  s.setShown = () => {};
+  s.fitCodec = () => {};
+  const hello = {
+    type: "hello",
+    hostname: "host",
+    os: "Windows 11",
+    platform: "windows",
+    actions: [],
+    version: "0.4.0",
+    maxStreams: 1,
+    displays: [{ index: 0, name: "1", x: 0, y: 0, width: 1920, height: 1080, primary: true }],
+    current: 0,
+    shown: [0],
+    codecs: ["h264"],
+  };
+  assert.equal(s.connectedAt, null);
+  s.onEvent(hello);
+  const firstAt = s.connectedAt;
+  assert.equal(typeof firstAt, "number");
+  // 断线自动重连：清零
+  s.onEvent({ type: "closed", reason: { kind: "hostOffline" }, retry: true });
+  assert.equal(s.connectedAt, null);
+  // 重连成功后重新开始计时
+  s.onEvent(hello);
+  assert.equal(typeof s.connectedAt, "number");
+  assert.ok(s.connectedAt >= firstAt);
+  // 主动关闭：清零
+  s.onEvent({ type: "closed", reason: { kind: "codeChanged" }, retry: false });
+  assert.equal(s.connectedAt, null);
 });

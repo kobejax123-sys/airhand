@@ -151,6 +151,7 @@ export default {
   "session.direct": "直连",
   "session.relayed": "中转",
   "session.pathTitle": "画面走的路：直连是两台设备之间打通的路，不经过服务器；中转经过服务器。两条路都通时自动选延迟低的那条",
+  "session.durationTitle": "本次连接已持续时间",
   "session.switchSession": "切换到其它连接",
   "session.switchDisplay": "切换显示器",
   "session.display": "显示器 {n}",

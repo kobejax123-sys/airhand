@@ -5,7 +5,7 @@ import { type MsgKey, t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
 import { errorText, noticeText, problemText, sessionStateText } from "../lib/messages";
 import { CODEC_LABEL } from "../lib/presets";
-import type { RemoteSession } from "../lib/session";
+import { formatDuration, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore } from "../lib/store";
 import {
   IconChevron,
@@ -279,6 +279,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     {st.width}×{st.height}
                   </span>
                 )}
+                {s.connectedAt !== null && <ConnectedDuration since={s.connectedAt} />}
               </>
             ) : (
               <span className="muted">{sessionStateText(s)}</span>
@@ -924,5 +925,21 @@ function Dropdown({ children, onClose, className = "" }: { children: ReactNode; 
     <Popover className={`dropdown ${className}`} onClose={onClose}>
       {children}
     </Popover>
+  );
+}
+
+/** 顶部状态栏的已连接时长：每秒刷新一次，未连接时不挂载 */
+function ConnectedDuration({ since }: { since: number }) {
+  const t = useT();
+  const [now, setNow] = useState(() => performance.now());
+  useEffect(() => {
+    setNow(performance.now());
+    const id = window.setInterval(() => setNow(performance.now()), 1000);
+    return () => clearInterval(id);
+  }, [since]);
+  return (
+    <span className="muted" title={t("session.durationTitle")}>
+      {formatDuration(now - since)}
+    </span>
   );
 }

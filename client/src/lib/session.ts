@@ -137,6 +137,8 @@ export class RemoteSession {
   hostActions: SystemAction[] = [];
   encoder: EncoderState | null = null;
   stats: Stats = { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, direct: false };
+  /** 本次连上的时刻（performance.now()，未处于已连接状态时为 null） */
+  connectedAt: number | null = null;
   /** 画面上方的提示（显示时才变成文字，见 messages.ts） */
   notice: SessionNotice | null = null;
   /** 关掉过的建议（对方 Mac 走 Wi-Fi、对方电脑被标记成 Windows To Go）：这个标签页里不再提示（重连之后对方会再说一遍） */
@@ -512,6 +514,7 @@ export class RemoteSession {
   private scheduleRetry(reason: Problem | null) {
     if (this.disposed) return;
     this.sid = null;
+    this.connectedAt = null;
     this.syncAudio();
     this.syncMic();
     this.closedReason = reason;
@@ -578,6 +581,7 @@ export class RemoteSession {
   reconnect() {
     if (this.disposed) return;
     this.retries = 0;
+    this.connectedAt = null;
     this.state = "reconnecting";
     this.emit();
     this.retryNow();
@@ -592,6 +596,7 @@ export class RemoteSession {
     clearTimeout(this.viewTimer);
     if (this.sid !== null) this.command({ cmd: "disconnect", sid: this.sid });
     this.sid = null;
+    this.connectedAt = null;
     this.state = "closed";
     this.audio.disable();
     this.syncMic();
@@ -608,6 +613,7 @@ export class RemoteSession {
     switch (ev.type) {
       case "hello":
         this.state = "live";
+        this.connectedAt = performance.now();
         this.hostName = ev.hostname;
         this.hostOs = ev.os;
         this.hostPlatform = ev.platform;
@@ -710,6 +716,7 @@ export class RemoteSession {
         } else {
           // 对方主动断开：不自动重连
           this.sid = null;
+          this.connectedAt = null;
           this.syncAudio();
           this.syncMic();
           this.closedReason = ev.reason;
@@ -1626,4 +1633,14 @@ function sameQuality(a: QualitySettings, b: QualitySettings): boolean {
   return a.fps === b.fps && a.bitrateKbps === b.bitrateKbps && a.maxShort === b.maxShort
     && a.adaptive === b.adaptive && a.codec === b.codec
     && !!a.drawCursor === !!b.drawCursor;
+}
+
+/** 把毫秒时长格式化成 MM:SS（满一小时为 H:MM:SS） */
+export function formatDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(totalSec / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`;
 }
