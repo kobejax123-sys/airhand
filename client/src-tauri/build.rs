@@ -70,6 +70,10 @@ fn main() {
                 println!("cargo:rustc-link-lib={lib}");
             }
         }
+        Ok("windows") => {
+            // tauri-build 未监听 icon.ico：只改图标时也要重编 Windows 资源
+            println!("cargo:rerun-if-changed=icons/icon.ico");
+        }
         _ => {}
     }
     tauri_build::build()
