@@ -3,6 +3,11 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use windows::Win32::Devices::DeviceAndDriverInstallation::{
+    CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS, DIGCF_PRESENT, GUID_DEVCLASS_DISPLAY,
+    SP_DEVINFO_DATA, SPDRP_HARDWAREID, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo,
+    SetupDiGetClassDevsW, SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceRegistryPropertyW,
+};
 use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HWND, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Dwm::{DWMWINDOWATTRIBUTE, DwmSetWindowAttribute};
 use windows::Win32::Security::{
@@ -31,6 +36,8 @@ const MANU_KEY: &str = r"Software\airhand";
 const MANU_PRODUCT_KEY: &str = r"Software\airhand\Airhand";
 const USER_KEY: &str = r"Software\Airhand";
 const VDD_KEY: &str = r"Software\Airhand\VirtualDisplay";
+const VDD_HARDWARE_ID: &str = r"Root\MttVDD";
+const VDD_INSTANCE: &str = r"ROOT\AIRHANDVIRTUALDISPLAY\0000";
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const STARTUP_APPROVED_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
@@ -49,6 +56,7 @@ pub struct InstallState {
     pub default_all_users_dir: String,
     pub default_current_user_dir: String,
     pub vdd_installed: bool,
+    pub vdd_foreign: bool,
     pub is_admin: bool,
 }
 
@@ -136,10 +144,88 @@ fn read_existing() -> (Option<String>, Option<String>, Option<String>) {
 
 pub fn has_vdd_installed() -> bool {
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    hklm.open_subkey(VDD_KEY)
+    let Some(instance) = hklm
+        .open_subkey(VDD_KEY)
         .ok()
         .and_then(|k| k.get_value::<String, _>("Instance").ok())
-        .is_some_and(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+
+    let id = HSTRING::from(instance);
+    let mut node = 0u32;
+    unsafe { CM_Locate_DevNodeW(&mut node, &id, CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS }
+}
+
+/// 检查本机是否存在其他程序安装的同类 MttVDD 设备（例如 Sunshine），避免安装或界面误判
+pub fn has_foreign_vdd() -> bool {
+    unsafe {
+        let Ok(set) = SetupDiGetClassDevsW(
+            Some(&GUID_DEVCLASS_DISPLAY),
+            PCWSTR::null(),
+            None,
+            DIGCF_PRESENT,
+        ) else {
+            return false;
+        };
+        let mut i = 0u32;
+        let mut found = false;
+        loop {
+            let mut data = SP_DEVINFO_DATA {
+                cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+                ..Default::default()
+            };
+            if SetupDiEnumDeviceInfo(set, i, &mut data).is_err() {
+                break;
+            }
+            i += 1;
+
+            let mut buf = vec![0u8; 1024];
+            let mut needed = 0u32;
+            if SetupDiGetDeviceRegistryPropertyW(
+                set,
+                &data,
+                SPDRP_HARDWAREID,
+                None,
+                Some(&mut buf),
+                Some(&mut needed),
+            )
+            .is_err()
+            {
+                continue;
+            }
+            let units: Vec<u16> = buf[..(needed as usize).min(buf.len())]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            let has_mttvdd = units
+                .split(|&c| c == 0)
+                .filter(|s| !s.is_empty())
+                .map(String::from_utf16_lossy)
+                .any(|id| id.eq_ignore_ascii_case(VDD_HARDWARE_ID));
+            if !has_mttvdd {
+                continue;
+            }
+
+            let mut inst_buf = [0u16; 512];
+            let mut inst_len = 0u32;
+            if SetupDiGetDeviceInstanceIdW(set, &data, Some(&mut inst_buf), Some(&mut inst_len))
+                .is_err()
+            {
+                continue;
+            }
+            let end = inst_buf.iter().position(|&c| c == 0).unwrap_or(inst_buf.len());
+            let inst_id = String::from_utf16_lossy(&inst_buf[..end]);
+            if !inst_id.eq_ignore_ascii_case(VDD_INSTANCE) {
+                found = true;
+                break;
+            }
+        }
+        let _ = SetupDiDestroyDeviceInfoList(set);
+        found
+    }
 }
 
 pub fn detect_state(forced_uninstall_dir: Option<&str>) -> InstallState {
@@ -166,6 +252,7 @@ pub fn detect_state(forced_uninstall_dir: Option<&str>) -> InstallState {
         default_all_users_dir: default_all_users_dir(),
         default_current_user_dir: default_current_user_dir(),
         vdd_installed: has_vdd_installed(),
+        vdd_foreign: has_foreign_vdd(),
         is_admin: is_elevated(),
     }
 }
