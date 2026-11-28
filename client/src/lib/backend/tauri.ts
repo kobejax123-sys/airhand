@@ -8,7 +8,9 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Backend, PopoutFrames, SavedDevice, WindowFrame } from "../api";
 import { ConsoleLink } from "../console";
+import type { EnhanceLevel } from "../enhance";
 import type { Lang } from "../i18n";
+import type { Theme } from "../theme";
 
 /** 把异步注册的监听变成同步返回的取消函数 */
 function unlistenLater(p: Promise<UnlistenFn>): () => void {
@@ -71,6 +73,14 @@ class DesktopConsole extends ConsoleLink implements Backend {
 
   setLanguage(lang: Lang) {
     return invoke<void>("set_language", { lang });
+  }
+
+  setTheme(theme: Theme) {
+    return invoke<void>("set_theme", { theme });
+  }
+
+  setEnhance(enhance: EnhanceLevel) {
+    return invoke<void>("set_enhance", { enhance });
   }
 
   onLangChanged(cb: (lang: Lang) => void) {

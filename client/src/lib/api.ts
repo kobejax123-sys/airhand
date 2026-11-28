@@ -14,8 +14,10 @@ import { isTauri } from "@tauri-apps/api/core";
 import { tauriBackend } from "./backend/tauri";
 import { webBackend } from "./backend/web";
 import type { MediaView, ViewOutput } from "./console";
+import type { EnhanceLevel } from "./enhance";
 import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
+import type { Theme } from "./theme";
 
 export type Codec = "h264" | "h265" | "av1";
 
@@ -398,6 +400,10 @@ export interface Backend {
   switchToHost(): Promise<void>;
   /** 切换界面语言（桌面版同时作用于托盘菜单） */
   setLanguage(lang: Lang): Promise<void>;
+  /** 保存控制台界面主题（桌面版写进 config.toml） */
+  setTheme(theme: Theme): Promise<void>;
+  /** 保存控制台画面增强档位（桌面版写进 config.toml） */
+  setEnhance(enhance: EnhanceLevel): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */
