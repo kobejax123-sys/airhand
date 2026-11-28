@@ -13,6 +13,7 @@
 // macOS 桌面版只有窗口全屏（弹出窗口用的是系统全屏）。
 import { api } from "./api";
 import { OS } from "./platform";
+import { applyThemeToDoc, normalizeTheme, type Theme } from "./theme";
 
 /** 等弹出窗口的空白页准备好最多这么久 */
 const READY_TIMEOUT_MS = 5000;
@@ -36,6 +37,11 @@ if (typeof window !== "undefined") {
   window.addEventListener("pagehide", () => {
     for (const p of [...opened]) p.close();
   });
+}
+
+/** 把主题同步到所有已经打开的弹出窗口 */
+export function syncPopoutThemes(theme: Theme) {
+  for (const p of opened) applyThemeToDoc(p.doc, theme);
 }
 
 export class Popout {
@@ -132,6 +138,7 @@ export class Popout {
     doc.title = title;
     const html = doc.documentElement;
     html.lang = document.documentElement.lang;
+    applyThemeToDoc(doc, normalizeTheme(document.documentElement.dataset.theme));
     // 系统的 class（样式里有区分）；主窗口别的状态（最大化等）和这里无关
     for (const c of document.documentElement.classList) if (c.startsWith("os-")) html.classList.add(c);
     // 样式表：开发时是 <style>，打包后是 <link>（相对地址：换成绝对的，空白页的基准地址不一定是主窗口的）

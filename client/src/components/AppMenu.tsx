@@ -11,6 +11,7 @@ import { setLang, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText } from "../lib/messages";
 import { normalizeFingerprint, validServer } from "../lib/server-config";
 import { serverStatus, store, useStore } from "../lib/store";
+import { THEMES, type Theme } from "../lib/theme";
 import { IconCheck, IconChevron, IconCopy, IconKeyboard, IconPencil, IconServer, IconSettings, IconSwap, IconWarn } from "./Icons";
 import { Logo } from "./Logo";
 import { Popover } from "./Popover";
@@ -73,6 +74,10 @@ function AppMenu({ onClose }: { onClose: () => void }) {
         <div className="am-row">
           <span className="am-label">{t("menu.language")}</span>
           <LangSwitch />
+        </div>
+        <div className="am-row">
+          <span className="am-label">{t("menu.theme")}</span>
+          <ThemeSwitch />
         </div>
         {/* 设置、本机的控制码、我的设备都在这个文件里 */}
         {app?.configPath && (
@@ -195,6 +200,23 @@ export function LangSwitch() {
       {LANGS.map((l) => (
         <button key={l.id} className={lang === l.id ? "active" : ""} aria-pressed={lang === l.id} onClick={() => choose(l.id)}>
           {l.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function ThemeSwitch() {
+  const t = useT();
+  const theme = useStore((s) => s.theme);
+  const choose = (next: Theme) => {
+    store.setTheme(next);
+  };
+  return (
+    <div className="segmented theme-switch" role="group" aria-label={t("menu.theme")} title={t("menu.theme")}>
+      {THEMES.map((id) => (
+        <button key={id} className={theme === id ? "active" : ""} aria-pressed={theme === id} onClick={() => choose(id)}>
+          {t(`theme.${id}`)}
         </button>
       ))}
     </div>
