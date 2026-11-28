@@ -5,7 +5,8 @@
       "windows/vdd/MttVDD.inf": "vdd/MttVDD.inf",
       "windows/vdd/mttvdd.cat": "vdd/mttvdd.cat",
       "windows/vdd/MttVDD.dll": "vdd/MttVDD.dll",
-      "windows/vdd/LICENSE.txt": "vdd/LICENSE.txt"
+      "windows/vdd/LICENSE.txt": "vdd/LICENSE.txt",
+      "windows/airhand-uninstall.exe": "airhand-uninstall.exe"
     }
   }
 }

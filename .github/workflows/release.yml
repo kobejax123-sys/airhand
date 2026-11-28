@@ -133,16 +133,27 @@ jobs:
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
+      - name: Build uninstaller
+        working-directory: client/setup
+        run: |
+          cargo build --release
+          cp target/release/airhand-setup.exe ../src-tauri/windows/airhand-uninstall.exe
+
       - name: Build
         working-directory: client
         run: |
           npm ci --no-audit --no-fund
           npx tauri build
 
+      - name: Build setup wrapper
+        working-directory: client/setup
+        run: |
+          cargo build --release --features embed-installer
+
       - name: Collect
         run: |
           mkdir -p dist
-          cp client/src-tauri/target/release/bundle/nsis/*-setup.exe "dist/Airhand_${VERSION}_windows-x64-setup.exe"
+          cp client/setup/target/release/airhand-setup.exe "dist/Airhand_${VERSION}_windows-x64-setup.exe"
           ls -l dist
 
       - uses: actions/upload-artifact@v7

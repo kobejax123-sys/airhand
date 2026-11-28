@@ -73,6 +73,19 @@ fn main() {
         Ok("windows") => {
             // tauri-build 未监听 icon.ico：只改图标时也要重编 Windows 资源
             println!("cargo:rerun-if-changed=icons/icon.ico");
+            // 首次发布打包若尚未生成 airhand-uninstall.exe，自动编译独立卸载器供 tauri.windows.conf.json 打包
+            let uninst = std::path::Path::new("windows/airhand-uninstall.exe");
+            if std::env::var("PROFILE").as_deref() == Ok("release") && !uninst.exists() {
+                let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+                let status = std::process::Command::new(cargo)
+                    .args(["build", "--release"])
+                    .current_dir("../setup")
+                    .status()
+                    .expect("failed to invoke cargo for client/setup");
+                assert!(status.success(), "building client/setup failed");
+                std::fs::copy("../setup/target/release/airhand-setup.exe", uninst)
+                    .expect("failed to copy airhand-uninstall.exe");
+            }
         }
         _ => {}
     }

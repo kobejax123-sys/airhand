@@ -21,6 +21,9 @@ const targets = [
   ["client/src-tauri/tauri.conf.json", /("version"\s*:\s*")([^"]*)(")/, version],
   // 桌面版 Rust（config.rs 的 VERSION = CARGO_PKG_VERSION）
   ["client/src-tauri/Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],
+  // 桌面版安装 / 卸载外壳
+  ["client/setup/Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],
+  ["client/setup/setup.manifest", /(assemblyIdentity\s+version=")([^"]*)(")/, `${base}.0`],
   // Android：versionName 和 APK 文件名
   ["android/app/build.gradle.kts", /^(val appVersion\s*=\s*")([^"]*)(")/m, version],
   ["android/native/Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],
