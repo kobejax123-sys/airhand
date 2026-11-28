@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use airhand_proto::SessionLane;
-use airhand_proto::session::{DirectOffer, HostDatagram, HostMsg};
+use airhand_proto::session::{DirectOffer, HostDatagram, HostMsg, MAX_DIRECT_ADDRS};
 use anyhow::{Context, Result};
 use quinn::{Connection, Endpoint, RecvStream};
 use tokio::sync::{Notify, Semaphore, mpsc};
@@ -23,7 +23,7 @@ use tracing::{debug, info, warn};
 
 use super::select::{PROBE_EVERY, Selector, Switch};
 use super::tls::{self, Cert};
-use super::{Punch, Via, candidates, usable};
+use super::{ProbeKind, Punch, Via, candidates, probe_token, usable};
 use crate::clock::now_us;
 use crate::host::{Acks, Outbox, Request};
 use crate::lanes::{Feed, accept_direct, open_lane};
@@ -36,13 +36,17 @@ const MAX_ARRIVING: usize = 8;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// 收到控制端的回答之后最多等它连过来这么久；连过来的连接最多等它的回答这么久（回答和连接谁先到都可能）
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-/// 打洞包每隔这么久发一轮，发这么多轮（之后控制端还在重发 QUIC 的握手包，NAT 上的映射也还在）
-const PUNCH_EVERY: Duration = Duration::from_millis(100);
-const PUNCHES: usize = 30;
+/// 打洞探测包每隔这么久发一轮，发这么多轮（约 3.2 秒）
+const PUNCH_EVERY: Duration = Duration::from_millis(80);
+const PUNCHES: usize = 40;
 /// 直连断了之后过这么久再来一轮
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
-/// 打不通（例如对称 NAT）：再试几次，间隔越来越长，之后这个会话不再试
-const RETRY_AFTER_FAILURE: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(30)];
+/// 打不通（例如对称 NAT 或中转偶发抖动）：先快速重试一次，之后间隔拉长，最后不再试
+const RETRY_AFTER_FAILURE: [Duration; 3] = [
+    Duration::from_secs(3),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+];
 
 #[derive(Default)]
 struct HubState {
@@ -259,17 +263,62 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
     .flatten()?;
     let hub = s.link.hub.clone();
     let (mut arrived, _expecting) = hub.expect(answer.cert);
-    let addrs = usable(&answer.addrs, &hub.endpoint);
-    debug!(session_id = s.session_id, ?addrs, "punching");
-    // 往控制端的地址发打洞包（打开本端 NAT 上的映射，控制端的握手包才进得来），同时等它连过来
+    let token = probe_token(&hub.cert.fingerprint, &answer.cert, round);
+    let (mut probes, _probe_guard) = hub.punch.listen(token);
+    let mut addrs = usable(&answer.addrs, &hub.endpoint);
+    debug!(session_id = s.session_id, round, ?addrs, "punching with direct probes");
+    // 往控制端的地址发 48 字节打洞探测包（打开本端 NAT 映射并触发对端回显 Pong），
+    // 同时动态学习控制端发来探测包的真实来源地址（应对多层 NAT 改写端口）
     let punch = async {
-        for _ in 0..PUNCHES {
-            for a in &addrs {
-                hub.punch.send(*a);
+        let mut sent = 0usize;
+        let mut seen_ping = false;
+        let mut seen_pong = false;
+        let mut tick = tokio::time::interval(PUNCH_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = tick.tick(), if sent < PUNCHES => {
+                    for a in &addrs {
+                        hub.punch.send_ping(*a, &token);
+                    }
+                    sent += 1;
+                }
+                ev = probes.recv() => {
+                    let Some(ev) = ev else { break };
+                    if !addrs.contains(&ev.from) && addrs.len() < MAX_DIRECT_ADDRS * 2 {
+                        debug!(
+                            session_id = s.session_id,
+                            round,
+                            peer = %ev.from,
+                            "learned controller address from direct probe"
+                        );
+                        addrs.push(ev.from);
+                    }
+                    match ev.kind {
+                        ProbeKind::Ping if !seen_ping => {
+                            seen_ping = true;
+                            debug!(
+                                session_id = s.session_id,
+                                round,
+                                peer = %ev.from,
+                                "received controller direct probe ping (replied pong)"
+                            );
+                        }
+                        ProbeKind::Pong if !seen_pong => {
+                            seen_pong = true;
+                            debug!(
+                                session_id = s.session_id,
+                                round,
+                                peer = %ev.from,
+                                "direct path probe confirmed by controller pong"
+                            );
+                        }
+                        _ => {}
+                    }
+                }
             }
-            tokio::time::sleep(PUNCH_EVERY).await;
         }
-        std::future::pending::<()>().await;
+        std::future::pending::<()>().await
     };
     tokio::time::timeout(CONNECT_TIMEOUT, async {
         tokio::select! {
