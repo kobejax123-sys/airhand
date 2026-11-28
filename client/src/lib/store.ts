@@ -5,8 +5,10 @@ import { useCallback, useSyncExternalStore } from "react";
 import type { AppInfo, Codec, Problem, QualitySettings, SavedDevice, ServerState } from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
+import { syncPopoutThemes } from "./popout";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import type { RemoteSession } from "./session";
+import { applyThemeToDoc, loadTheme, saveTheme, type Theme } from "./theme";
 
 /** "new" = 新建连接标签，"grid" = 多屏总览，其余为会话 id */
 export type View = "new" | "grid" | string;
@@ -60,11 +62,16 @@ interface State {
    * 关掉时只看画面里的。所有会话通用，默认打开（见 session.ts 的 applyCursor）
    */
   localCursor: boolean;
+  /** 界面主题（本机显示偏好，见 theme.ts） */
+  theme: Theme;
 }
 
 const MAX_RECENT = 8;
 const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
+
+const initialTheme = loadTheme();
+applyThemeToDoc(globalThis.document, initialTheme);
 
 /** 上次选的画面增强（读不到就是关） */
 export function loadEnhance(): EnhanceLevel {
@@ -117,6 +124,7 @@ let state: State = {
   immersive: false,
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
+  theme: initialTheme,
 };
 
 const listeners = new Set<() => void>();
@@ -188,6 +196,14 @@ export const store = {
     saveLocal(LOCAL_CURSOR_KEY, localCursor ? "1" : "0");
     set({ localCursor });
     for (const s of state.sessions) s.refreshCursor();
+  },
+  /** 切换界面主题（极光 / 白色 / 黑色），立即作用于主窗口和弹出窗口 */
+  setTheme: (theme: Theme) => {
+    if (theme === state.theme) return;
+    saveTheme(theme);
+    applyThemeToDoc(globalThis.document, theme);
+    syncPopoutThemes(theme);
+    set({ theme });
   },
 
   // ── 标签 ──

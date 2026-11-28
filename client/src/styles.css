@@ -1,7 +1,7 @@
-/* Airhand 控制台 · 深色玻璃拟态主题
+/* Airhand 控制台 · 多主题样式（默认极光深色 aurora / 白色 light / 纯黑 black）
  *
- * 整个窗口铺一层很淡的极光渐变（.app 的背景），标题栏、页面都是透明的，能看到它；
- * 卡片、弹出层、对话框是半透明的"毛玻璃"：浅色描边 + 顶部一道高光 + 背景模糊。
+ * 整个窗口铺一层背景（极光深色有柔和极光渐变，白色为柔和冷白渐变，纯黑为纯粹黑底），标题栏、页面都是透明的；
+ * 卡片、弹出层、对话框使用主题化玻璃/卡片变量，避免在浅色或纯黑模式下出现低对比度或硬编码色值。
  *
  * 远程画面所在的区域（.stage）始终是不透明的黑底；画面上面尽量不放会模糊的层（backdrop-filter
  * 每一帧都要重算），只有临时出现的弹出层、全屏时的悬浮工具栏会这样。
@@ -9,29 +9,54 @@
 :root {
   /* 窗口最底层 */
   --bg: #07080e;
+  --app-bg:
+    radial-gradient(1100px 640px at 10% -14%, rgba(123, 92, 255, 0.22), transparent 62%),
+    radial-gradient(900px 560px at 98% -8%, rgba(76, 125, 255, 0.16), transparent 60%),
+    radial-gradient(1000px 720px at 90% 120%, rgba(18, 211, 238, 0.11), transparent 62%),
+    radial-gradient(800px 600px at -10% 108%, rgba(123, 92, 255, 0.11), transparent 60%),
+    var(--bg);
   /* 玻璃：由浅到深三档填充 */
-  --glass-1: rgba(255, 255, 255, 0.035);
-  --glass-2: rgba(255, 255, 255, 0.06);
-  --glass-3: rgba(255, 255, 255, 0.095);
+  --glass-1: rgba(255, 255, 255, 0.04);
+  --glass-2: rgba(255, 255, 255, 0.068);
+  --glass-3: rgba(255, 255, 255, 0.105);
   /* 玻璃的描边 */
-  --edge: rgba(255, 255, 255, 0.08);
-  --edge-2: rgba(255, 255, 255, 0.12);
-  --edge-3: rgba(255, 255, 255, 0.2);
+  --edge: rgba(255, 255, 255, 0.085);
+  --edge-2: rgba(255, 255, 255, 0.13);
+  --edge-3: rgba(255, 255, 255, 0.22);
   /* 玻璃顶部的高光 */
-  --sheen: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --sheen: inset 0 1px 0 rgba(255, 255, 255, 0.09);
   /* 输入框、地址栏：比周围更深 */
-  --well: rgba(0, 0, 0, 0.26);
+  --well: rgba(0, 0, 0, 0.28);
+  --well-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.22);
+  /* 卡片、标签、弹出层 */
+  --tab-active-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.06));
+  --tab-active-shadow: var(--sheen), 0 6px 18px rgba(0, 0, 0, 0.28);
+  --card-bg: linear-gradient(155deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.032) 45%, rgba(255, 255, 255, 0.02));
+  --card-shadow: 0 30px 70px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.11);
+  --device-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.022));
+  --device-hover-bg: linear-gradient(160deg, rgba(255, 255, 255, 0.095), rgba(255, 255, 255, 0.045));
+  --tile-hover-shadow: 0 12px 34px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(123, 92, 255, 0.25), var(--sheen);
+  --orb-1: radial-gradient(circle, rgba(123, 92, 255, 0.38), transparent 68%);
+  --orb-2: radial-gradient(circle, rgba(18, 211, 238, 0.22), transparent 68%);
   /* 弹出层：不透明度要够，盖在任何东西上（包括没有模糊效果的地方）都看得清 */
-  --pop: rgba(21, 24, 36, 0.86);
+  --pop: rgba(21, 24, 36, 0.88);
+  --modal-backdrop: rgba(4, 5, 9, 0.52);
+  --modal-bg: linear-gradient(160deg, rgba(34, 38, 56, 0.92), rgba(20, 23, 34, 0.92));
+  --overlay-bg: rgba(5, 6, 10, 0.5);
+  --overlay-card-bg: linear-gradient(160deg, rgba(36, 40, 58, 0.9), rgba(20, 23, 34, 0.9));
+  --toolbar-bg: rgba(12, 14, 22, 0.58);
+  --popout-bar-bg: rgba(12, 14, 22, 0.92);
+  --tile-overlay-bg: rgba(5, 6, 10, 0.62);
+  --tile-overlay-fg: #eef0f8;
   --blur: blur(24px) saturate(165%);
-  --line: rgba(255, 255, 255, 0.06);
-  --line-2: rgba(255, 255, 255, 0.1);
+  --line: rgba(255, 255, 255, 0.065);
+  --line-2: rgba(255, 255, 255, 0.11);
   --line-3: rgba(255, 255, 255, 0.18);
-  --hover: rgba(255, 255, 255, 0.06);
-  --hover-2: rgba(255, 255, 255, 0.1);
+  --hover: rgba(255, 255, 255, 0.065);
+  --hover-2: rgba(255, 255, 255, 0.11);
   --text: #eef0f8;
-  --text-2: #a7aec5;
-  --text-3: #6e7693;
+  --text-2: #b0b7ce;
+  --text-3: #8089a8;
   --brand-1: #7b5cff;
   --brand-2: #4c7dff;
   --brand-3: #12d3ee;
@@ -41,6 +66,32 @@
   --ok: #f5b84a;
   --bad: #ff5d6c;
   --danger: #e5484d;
+  --warn-fg: #ffd38a;
+  --bad-fg: #ffa3ac;
+  --bad-soft: rgba(255, 170, 178, 0.75);
+  --bad-bg: rgba(255, 93, 108, 0.1);
+  --bad-bg-hover: rgba(255, 93, 108, 0.16);
+  --bad-edge: rgba(255, 93, 108, 0.28);
+  --bad-edge-hover: rgba(255, 93, 108, 0.42);
+  --tag-hw-fg: #9fd9ff;
+  --tag-hw-bg: rgba(18, 211, 238, 0.11);
+  --dd-active-fg: #fff;
+  --dd-active-bg: rgba(91, 124, 255, 0.22);
+  --seg-disabled-active-bg: rgba(255, 255, 255, 0.12);
+  --notice-bg: rgba(60, 44, 14, 0.84);
+  --notice-edge: rgba(245, 184, 74, 0.38);
+  --notice-fg: #ffd690;
+  --scroll-thumb: rgba(255, 255, 255, 0.14);
+  --kbd-bg: rgba(255, 255, 255, 0.055);
+  --switch-track: rgba(255, 255, 255, 0.13);
+  --range-track: rgba(255, 255, 255, 0.12);
+  --range-thumb-shadow: 0 0 0 4px rgba(91, 124, 255, 0.45);
+  --spinner-track: rgba(255, 255, 255, 0.24);
+  --spinner-head: #fff;
+  --undo-bg: rgba(91, 124, 255, 0.12);
+  --undo-edge: rgba(91, 124, 255, 0.28);
+  --focus-bg: rgba(91, 124, 255, 0.08);
+  --filled-bg: rgba(123, 92, 255, 0.08);
   --shadow: 0 22px 56px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
   --shadow-soft: 0 10px 30px rgba(0, 0, 0, 0.28);
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
@@ -54,6 +105,133 @@
   color: var(--text);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
+}
+
+/* 白色主题：明亮高对比冷白玻璃风 */
+:root[data-theme="light"] {
+  --bg: #f3f5fa;
+  --app-bg:
+    radial-gradient(1000px 600px at 8% -10%, rgba(123, 92, 255, 0.09), transparent 62%),
+    radial-gradient(900px 540px at 96% -6%, rgba(76, 125, 255, 0.09), transparent 60%),
+    radial-gradient(900px 640px at 92% 115%, rgba(18, 211, 238, 0.07), transparent 62%),
+    var(--bg);
+  --glass-1: rgba(255, 255, 255, 0.62);
+  --glass-2: rgba(255, 255, 255, 0.84);
+  --glass-3: #ffffff;
+  --edge: rgba(15, 23, 42, 0.09);
+  --edge-2: rgba(15, 23, 42, 0.14);
+  --edge-3: rgba(15, 23, 42, 0.24);
+  --sheen: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --well: rgba(15, 23, 42, 0.05);
+  --well-shadow: inset 0 1px 3px rgba(15, 23, 42, 0.06);
+  --tab-active-bg: #ffffff;
+  --tab-active-shadow: 0 2px 10px rgba(15, 23, 42, 0.08), inset 0 1px 0 #fff;
+  --card-bg: rgba(255, 255, 255, 0.88);
+  --card-shadow: 0 20px 52px rgba(15, 23, 42, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --device-bg: rgba(255, 255, 255, 0.82);
+  --device-hover-bg: #ffffff;
+  --tile-hover-shadow: 0 12px 30px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(76, 125, 255, 0.25);
+  --orb-1: radial-gradient(circle, rgba(123, 92, 255, 0.14), transparent 68%);
+  --orb-2: radial-gradient(circle, rgba(18, 211, 238, 0.12), transparent 68%);
+  --pop: rgba(255, 255, 255, 0.93);
+  --modal-backdrop: rgba(15, 23, 42, 0.26);
+  --modal-bg: #ffffff;
+  --overlay-bg: rgba(15, 23, 42, 0.36);
+  --overlay-card-bg: #ffffff;
+  --toolbar-bg: rgba(255, 255, 255, 0.82);
+  --popout-bar-bg: rgba(248, 250, 252, 0.96);
+  --line: rgba(15, 23, 42, 0.075);
+  --line-2: rgba(15, 23, 42, 0.12);
+  --line-3: rgba(15, 23, 42, 0.2);
+  --hover: rgba(15, 23, 42, 0.05);
+  --hover-2: rgba(15, 23, 42, 0.09);
+  --text: #0f172a;
+  --text-2: #475569;
+  --text-3: #64748b;
+  --accent: #4361ee;
+  --good: #0d9f6e;
+  --ok: #c47a00;
+  --bad: #dc2626;
+  --danger: #dc2626;
+  --warn-fg: #9a5b00;
+  --bad-fg: #b91c1c;
+  --bad-soft: rgba(185, 28, 28, 0.78);
+  --bad-bg: rgba(220, 38, 38, 0.08);
+  --bad-bg-hover: rgba(220, 38, 38, 0.13);
+  --bad-edge: rgba(220, 38, 38, 0.24);
+  --bad-edge-hover: rgba(220, 38, 38, 0.38);
+  --tag-hw-fg: #0369a1;
+  --tag-hw-bg: rgba(2, 132, 199, 0.11);
+  --dd-active-fg: #2c44c7;
+  --dd-active-bg: rgba(76, 125, 255, 0.12);
+  --seg-disabled-active-bg: rgba(76, 125, 255, 0.16);
+  --notice-bg: rgba(254, 243, 199, 0.95);
+  --notice-edge: rgba(217, 119, 6, 0.36);
+  --notice-fg: #78350f;
+  --scroll-thumb: rgba(15, 23, 42, 0.18);
+  --kbd-bg: rgba(15, 23, 42, 0.05);
+  --switch-track: rgba(15, 23, 42, 0.18);
+  --range-track: rgba(15, 23, 42, 0.12);
+  --range-thumb-shadow: 0 1px 4px rgba(15, 23, 42, 0.28), 0 0 0 3px rgba(67, 97, 238, 0.26);
+  --spinner-track: rgba(15, 23, 42, 0.15);
+  --spinner-head: var(--accent);
+  --undo-bg: rgba(67, 97, 238, 0.09);
+  --undo-edge: rgba(67, 97, 238, 0.24);
+  --focus-bg: rgba(67, 97, 238, 0.07);
+  --filled-bg: rgba(123, 92, 255, 0.06);
+  --shadow: 0 18px 44px rgba(15, 23, 42, 0.13), 0 2px 8px rgba(15, 23, 42, 0.06);
+  --shadow-soft: 0 8px 24px rgba(15, 23, 42, 0.08);
+  color-scheme: light;
+}
+
+/* 黑色主题：纯黑 OLED 极简暗色风（无背景彩光干扰） */
+:root[data-theme="black"] {
+  --bg: #000000;
+  --app-bg: #000000;
+  --glass-1: rgba(255, 255, 255, 0.035);
+  --glass-2: rgba(255, 255, 255, 0.065);
+  --glass-3: rgba(255, 255, 255, 0.11);
+  --edge: rgba(255, 255, 255, 0.11);
+  --edge-2: rgba(255, 255, 255, 0.16);
+  --edge-3: rgba(255, 255, 255, 0.26);
+  --sheen: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --well: #08090c;
+  --well-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.45);
+  --tab-active-bg: #16181e;
+  --tab-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 4px 14px rgba(0, 0, 0, 0.7);
+  --card-bg: linear-gradient(160deg, #0d0e12, #08090b);
+  --card-shadow: 0 24px 64px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --device-bg: #0d0e12;
+  --device-hover-bg: #15171d;
+  --tile-hover-shadow: 0 12px 32px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(129, 140, 248, 0.35);
+  --orb-1: none;
+  --orb-2: none;
+  --pop: rgba(14, 15, 19, 0.95);
+  --modal-backdrop: rgba(0, 0, 0, 0.72);
+  --modal-bg: #111318;
+  --overlay-bg: rgba(0, 0, 0, 0.62);
+  --overlay-card-bg: #12141a;
+  --toolbar-bg: #07080a;
+  --popout-bar-bg: rgba(8, 9, 12, 0.96);
+  --line: rgba(255, 255, 255, 0.08);
+  --line-2: rgba(255, 255, 255, 0.13);
+  --line-3: rgba(255, 255, 255, 0.22);
+  --hover: rgba(255, 255, 255, 0.07);
+  --hover-2: rgba(255, 255, 255, 0.12);
+  --text: #f4f5f7;
+  --text-2: #a1a7b3;
+  --text-3: #707786;
+  --accent: #818cf8;
+  --good: #34d399;
+  --ok: #fbbf24;
+  --bad: #f87171;
+  --dd-active-bg: rgba(99, 102, 241, 0.26);
+  --scroll-thumb: rgba(255, 255, 255, 0.16);
+  --switch-track: rgba(255, 255, 255, 0.16);
+  --range-track: rgba(255, 255, 255, 0.15);
+  --shadow: 0 22px 56px rgba(0, 0, 0, 0.78), 0 2px 10px rgba(0, 0, 0, 0.55);
+  --shadow-soft: 0 10px 30px rgba(0, 0, 0, 0.6);
+  color-scheme: dark;
 }
 
 * {
@@ -121,7 +299,7 @@ h3 {
   height: 10px;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--scroll-thumb);
   border-radius: 10px;
   border: 3px solid transparent;
   background-clip: content-box;
@@ -132,13 +310,7 @@ h3 {
   display: flex;
   flex-direction: column;
   height: 100%;
-  /* 极光：左上紫、右上蓝、右下青。都很淡，只是给玻璃一点可以透出来的颜色 */
-  background:
-    radial-gradient(1100px 640px at 10% -14%, rgba(123, 92, 255, 0.2), transparent 62%),
-    radial-gradient(900px 560px at 98% -8%, rgba(76, 125, 255, 0.15), transparent 60%),
-    radial-gradient(1000px 720px at 90% 120%, rgba(18, 211, 238, 0.1), transparent 62%),
-    radial-gradient(800px 600px at -10% 108%, rgba(123, 92, 255, 0.1), transparent 60%),
-    var(--bg);
+  background: var(--app-bg);
 }
 /* 全屏只看远程画面。macOS 带刘海的屏幕：刘海那一条留黑边，内容放到它下面（高度由 src-tauri/src/fullscreen.rs 给出） */
 .app.immersive {
@@ -157,7 +329,7 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   content: "";
   position: fixed;
   inset: 0;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid var(--edge-2);
   pointer-events: none;
   z-index: 1000;
 }
@@ -228,12 +400,10 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   color: var(--text);
 }
 .tab.active {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.055));
+  background: var(--tab-active-bg);
   border-color: var(--edge-2);
   color: var(--text);
-  box-shadow:
-    var(--sheen),
-    0 6px 18px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--tab-active-shadow);
   z-index: 1;
 }
 .tab.dragging {
@@ -383,20 +553,20 @@ html.os-web .title-actions {
     0 0 8px rgba(53, 212, 154, 0.55);
 }
 .server-ind.connecting {
-  color: #ffd38a;
+  color: var(--warn-fg);
 }
 .server-ind.connecting .dot {
   background: var(--ok);
 }
 .server-ind.offline {
-  color: #ffa3ac;
-  background: rgba(255, 93, 108, 0.1);
-  border-color: rgba(255, 93, 108, 0.26);
+  color: var(--bad-fg);
+  background: var(--bad-bg);
+  border-color: var(--bad-edge);
 }
 .server-ind.offline:hover,
 .server-ind.offline.on {
-  background: rgba(255, 93, 108, 0.16);
-  border-color: rgba(255, 93, 108, 0.4);
+  background: var(--bad-bg-hover);
+  border-color: var(--bad-edge-hover);
 }
 .server-ind.offline .dot {
   background: var(--bad);
@@ -451,7 +621,7 @@ html.os-web .title-actions {
   color: var(--text);
 }
 .win-btn:active {
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--hover);
 }
 .win-btn.close:hover {
   background: #c42b1c;
@@ -632,20 +802,22 @@ kbd {
   border-radius: 5px;
   border: 1px solid var(--line-2);
   border-bottom-width: 2px;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--kbd-bg);
   font-family: inherit;
   font-size: 10.5px;
   text-align: center;
   color: var(--text);
 }
-.lang-switch {
+.lang-switch,
+.theme-switch {
   flex: none;
   padding: 2px;
   border-radius: 9px;
 }
-.lang-switch button {
+.lang-switch button,
+.theme-switch button {
   flex: none;
-  padding: 3px 11px;
+  padding: 3px 10px;
   border-radius: 7px;
   font-size: 12px;
 }
@@ -686,8 +858,8 @@ kbd {
 }
 .sp-icon.offline {
   color: var(--bad);
-  background: rgba(255, 93, 108, 0.1);
-  border-color: rgba(255, 93, 108, 0.26);
+  background: var(--bad-bg);
+  border-color: var(--bad-edge);
 }
 .sp-head-text {
   min-width: 0;
@@ -713,7 +885,7 @@ kbd {
 .sp-retry {
   margin-top: 4px;
   font-size: 11.5px;
-  color: rgba(255, 170, 178, 0.7);
+  color: var(--bad-soft);
 }
 .sp-field {
   display: flex;
@@ -903,17 +1075,21 @@ kbd {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.25);
-  border-top-color: #fff;
+  border: 2px solid var(--spinner-track);
+  border-top-color: var(--spinner-head);
   animation: spin 0.8s linear infinite;
   display: inline-block;
   flex-shrink: 0;
+}
+.primary-btn .spinner {
+  border-color: rgba(255, 255, 255, 0.28);
+  border-top-color: #fff;
 }
 .spinner.tiny {
   width: 13px;
   height: 13px;
   border-width: 2px;
-  border-color: rgba(255, 255, 255, 0.18);
+  border-color: var(--spinner-track);
   border-top-color: var(--accent);
 }
 .spinner.large {
@@ -933,9 +1109,9 @@ kbd {
   gap: 9px;
   padding: 10px 14px;
   border-radius: 12px;
-  background: rgba(255, 93, 108, 0.09);
-  border: 1px solid rgba(255, 93, 108, 0.26);
-  color: #ffa3ac;
+  background: var(--bad-bg);
+  border: 1px solid var(--bad-edge);
+  color: var(--bad-fg);
   font-size: 13px;
   line-height: 1.5;
   text-align: left;
@@ -988,7 +1164,7 @@ kbd {
 }
 .segmented button.active {
   color: #fff;
-  background: linear-gradient(135deg, rgba(123, 92, 255, 0.85), rgba(76, 125, 255, 0.85));
+  background: linear-gradient(135deg, rgba(123, 92, 255, 0.88), rgba(76, 125, 255, 0.88));
   box-shadow:
     0 4px 14px rgba(76, 125, 255, 0.3),
     inset 0 1px 0 rgba(255, 255, 255, 0.22);
@@ -999,7 +1175,8 @@ kbd {
 .segmented button:disabled.active {
   opacity: 1;
   cursor: default;
-  background: rgba(255, 255, 255, 0.1);
+  color: var(--text);
+  background: var(--seg-disabled-active-bg);
   box-shadow: none;
 }
 .switch {
@@ -1008,7 +1185,7 @@ kbd {
   width: 38px;
   height: 22px;
   border-radius: 22px;
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--switch-track);
   box-shadow: inset 0 0 0 1px var(--edge);
   position: relative;
   cursor: pointer;
@@ -1091,8 +1268,8 @@ kbd {
   color: var(--text);
 }
 .dd-item.active {
-  color: #fff;
-  background: rgba(91, 124, 255, 0.2);
+  color: var(--dd-active-fg);
+  background: var(--dd-active-bg);
 }
 .dd-item.toggle {
   cursor: pointer;
@@ -1172,7 +1349,7 @@ kbd {
   z-index: 100;
   display: grid;
   place-items: center;
-  background: rgba(4, 5, 9, 0.5);
+  background: var(--modal-backdrop);
   -webkit-backdrop-filter: blur(6px);
   backdrop-filter: blur(6px);
   animation: fade 0.12s ease-out;
@@ -1186,7 +1363,7 @@ kbd {
   width: min(400px, calc(100% - 40px));
   padding: 22px 22px 18px;
   border-radius: 18px;
-  background: linear-gradient(160deg, rgba(34, 38, 56, 0.9), rgba(20, 23, 34, 0.9));
+  background: var(--modal-bg);
   border: 1px solid var(--edge-2);
   box-shadow:
     var(--shadow),
@@ -1200,9 +1377,9 @@ kbd {
   display: grid;
   place-items: center;
   border-radius: 12px;
-  color: #ff9aa4;
-  background: rgba(229, 72, 77, 0.14);
-  border: 1px solid rgba(229, 72, 77, 0.25);
+  color: var(--bad-fg);
+  background: var(--bad-bg);
+  border: 1px solid var(--bad-edge);
 }
 .modal h3 {
   font-size: 16px;
@@ -1251,14 +1428,14 @@ kbd {
   height: 360px;
   left: -120px;
   top: -70px;
-  background: radial-gradient(circle, rgba(123, 92, 255, 0.42), transparent 68%);
+  background: var(--orb-1);
 }
 .nt-wrap::after {
   width: 340px;
   height: 340px;
   right: -130px;
   top: 230px;
-  background: radial-gradient(circle, rgba(18, 211, 238, 0.24), transparent 68%);
+  background: var(--orb-2);
 }
 .nt-wrap > * {
   position: relative;
@@ -1270,13 +1447,11 @@ kbd {
   gap: 18px;
   padding: 30px 32px 28px;
   border-radius: 22px;
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.085), rgba(255, 255, 255, 0.03) 45%, rgba(255, 255, 255, 0.02));
+  background: var(--card-bg);
   border: 1px solid var(--edge-2);
   -webkit-backdrop-filter: blur(30px) saturate(150%);
   backdrop-filter: blur(30px) saturate(150%);
-  box-shadow:
-    0 30px 70px rgba(0, 0, 0, 0.42),
-    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  box-shadow: var(--card-shadow);
 }
 .nt-head {
   display: flex;
@@ -1332,14 +1507,14 @@ kbd {
   border-radius: 14px;
   border: 1px solid var(--edge-2);
   background: var(--well);
-  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--well-shadow);
   color: var(--text);
   font: inherit;
   font-size: 28px;
   font-weight: 650;
   text-align: center;
   outline: none;
-  caret-color: var(--brand-3);
+  caret-color: var(--accent);
   font-variant-numeric: tabular-nums;
   transition:
     border-color 0.15s,
@@ -1354,14 +1529,14 @@ kbd {
 }
 .code-box:focus {
   border-color: rgba(124, 149, 255, 0.9);
-  background: rgba(91, 124, 255, 0.08);
+  background: var(--focus-bg);
   box-shadow:
     0 0 0 4px rgba(91, 124, 255, 0.18),
-    inset 0 2px 6px rgba(0, 0, 0, 0.15);
+    var(--well-shadow);
 }
 .code-box.filled {
   border-color: rgba(140, 118, 255, 0.5);
-  background: rgba(123, 92, 255, 0.07);
+  background: var(--filled-bg);
 }
 .code-box:disabled {
   opacity: 0.6;
@@ -1376,7 +1551,7 @@ kbd {
   border-radius: 12px;
   border: 1px solid var(--edge-2);
   background: var(--well);
-  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--well-shadow);
   color: var(--text);
   font: inherit;
   font-size: 20px;
@@ -1480,8 +1655,8 @@ kbd {
   gap: 12px;
   padding: 8px 12px;
   border-radius: 11px;
-  background: rgba(91, 124, 255, 0.12);
-  border: 1px solid rgba(91, 124, 255, 0.28);
+  background: var(--undo-bg);
+  border: 1px solid var(--undo-edge);
   font-size: 12.5px;
   color: var(--text-2);
   animation: pop 0.14s ease-out;
@@ -1499,7 +1674,7 @@ kbd {
   min-height: 58px;
   padding: 9px 8px 9px 10px;
   border-radius: 14px;
-  background: linear-gradient(160deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.02));
+  background: var(--device-bg);
   border: 1px solid var(--edge);
   box-shadow: var(--sheen);
   cursor: pointer;
@@ -1511,7 +1686,7 @@ kbd {
 }
 .device-item:hover,
 .device-item:focus-visible {
-  background: linear-gradient(160deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.04));
+  background: var(--device-hover-bg);
   border-color: var(--edge-2);
 }
 .device-item:not(.disabled):not(.editing):active {
@@ -1607,7 +1782,7 @@ kbd {
   align-items: center;
   gap: 10px;
   padding: 0 8px;
-  background: rgba(12, 14, 22, 0.55);
+  background: var(--toolbar-bg);
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
   position: relative;
@@ -1725,8 +1900,8 @@ kbd {
   text-overflow: ellipsis;
 }
 .tag.hw {
-  color: #9fd9ff;
-  background: rgba(18, 211, 238, 0.1);
+  color: var(--tag-hw-fg);
+  background: var(--tag-hw-bg);
 }
 .tb-right {
   flex: none;
@@ -1822,7 +1997,7 @@ kbd {
   inset: 0;
   display: grid;
   place-items: center;
-  background: rgba(5, 6, 10, 0.5);
+  background: var(--overlay-bg);
   -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
   z-index: 2;
@@ -1836,7 +2011,7 @@ kbd {
   gap: 10px;
   padding: 28px 30px;
   border-radius: 20px;
-  background: linear-gradient(160deg, rgba(36, 40, 58, 0.88), rgba(20, 23, 34, 0.88));
+  background: var(--overlay-card-bg);
   border: 1px solid var(--edge-2);
   box-shadow:
     var(--shadow),
@@ -1874,9 +2049,9 @@ kbd {
 }
 .notice {
   top: 14px;
-  background: rgba(60, 44, 14, 0.82);
-  border: 1px solid rgba(245, 184, 74, 0.38);
-  color: #ffd690;
+  background: var(--notice-bg);
+  border: 1px solid var(--notice-edge);
+  color: var(--notice-fg);
   cursor: pointer;
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
@@ -2038,7 +2213,7 @@ kbd {
   align-items: center;
   gap: 10px;
   padding: 0 6px 0 14px;
-  background: rgba(12, 14, 22, 0.92);
+  background: var(--popout-bar-bg);
   border-bottom: 1px solid var(--line);
   font-size: 13px;
   z-index: 5;
@@ -2182,7 +2357,7 @@ input[type="range"] {
   width: 100%;
   height: 6px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--range-track);
   outline: none;
 }
 input[type="range"]::-webkit-slider-thumb {
@@ -2191,7 +2366,7 @@ input[type="range"]::-webkit-slider-thumb {
   height: 16px;
   border-radius: 50%;
   background: #fff;
-  box-shadow: 0 0 0 4px rgba(91, 124, 255, 0.45);
+  box-shadow: var(--range-thumb-shadow);
   cursor: pointer;
 }
 
@@ -2222,7 +2397,7 @@ input[type="range"]::-webkit-slider-thumb {
   border-radius: 16px;
   overflow: hidden;
   border: 1px solid var(--edge);
-  background: linear-gradient(160deg, rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.025));
+  background: var(--device-bg);
   box-shadow: var(--sheen);
   cursor: pointer;
   transition:
@@ -2231,10 +2406,7 @@ input[type="range"]::-webkit-slider-thumb {
 }
 .tile:hover {
   border-color: rgba(123, 92, 255, 0.6);
-  box-shadow:
-    0 12px 34px rgba(0, 0, 0, 0.35),
-    0 0 0 1px rgba(123, 92, 255, 0.25),
-    var(--sheen);
+  box-shadow: var(--tile-hover-shadow);
 }
 .tile-screen {
   flex: 1;
@@ -2248,8 +2420,8 @@ input[type="range"]::-webkit-slider-thumb {
   display: grid;
   place-items: center;
   padding: 12px;
-  background: rgba(5, 6, 10, 0.6);
-  color: var(--text-2);
+  background: var(--tile-overlay-bg);
+  color: var(--tile-overlay-fg);
   font-size: 13px;
   text-align: center;
 }
