@@ -307,6 +307,8 @@ struct Live {
     conn: Connection,
     /// 连服务器的 endpoint：直连也从它发起（同一个 socket，见 [`crate::direct`]）
     endpoint: Endpoint,
+    /// 连服务器的打洞句柄：直连前先互发探测包（见 [`crate::direct`]）
+    punch: direct::Punch,
     /// 被控端的通道、数据报按会话交给会话
     router: Arc<Router>,
     tx: mpsc::Sender<ClientMsg>,
@@ -508,12 +510,15 @@ impl ControllerService {
         let feedback = Arc::new(session::Feedback::new(link.datagrams));
         // 直连：等被控端发来候选地址
         let (offers_tx, offers) = mpsc::channel(4);
+        let direct_rtt_ms = Arc::new(AtomicU32::new(0));
         let answer = tx.clone();
         let direct = direct::controller::run(direct::controller::Session {
             endpoint: live.endpoint.clone(),
+            punch: live.punch.clone(),
             session_id: grant.session_id,
             observed: grant.observed,
             paths: link.paths.clone(),
+            relay_rtt_ms: direct_rtt_ms.clone(),
             feed: link.feed,
             offers,
             answer: Box::new(move |offer| {
@@ -543,6 +548,7 @@ impl ControllerService {
             paths: link.paths,
             direct: session::Direct {
                 offers: offers_tx,
+                rtt_ms: direct_rtt_ms,
                 task: Box::pin(direct),
             },
             mic: (grant.session_id, mic_rx, link.mic),
@@ -836,6 +842,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     *inner.live.lock().unwrap() = Some(Live {
         conn: sig.conn.clone(),
         endpoint: sig.endpoint.clone(),
+        punch: sig.punch.clone(),
         router,
         tx,
         pending: pending.clone(),

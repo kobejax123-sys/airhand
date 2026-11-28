@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use super::receiver::{FromHost, HostReceiver};
@@ -491,6 +491,8 @@ pub(super) struct SessionIo {
 /// 会话的直连任务（[`crate::direct::controller`]）：被控端发来的候选地址交给它
 pub(super) struct Direct {
     pub offers: mpsc::Sender<DirectOffer>,
+    /// 最近量到的端到端往返时延（毫秒），供直连打洞计算错峰等待时长
+    pub rtt_ms: Arc<AtomicU32>,
     pub task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
 }
 
@@ -523,6 +525,7 @@ pub(super) async fn run(
         paths,
         direct: Direct {
             offers,
+            rtt_ms: direct_rtt_ms,
             task: direct_task,
         },
         mic: (session_id, mut mic_rx, mut mic_sealer),
@@ -665,7 +668,8 @@ pub(super) async fn run(
                         s.rtt = Some(rtt);
                         rtt
                     };
-                    // 缺着的画面等多久按它算（见 crate::merge）
+                    // 缺着的画面等多久按它算（见 crate::merge）；同时提供给直连任务做错峰等待
+                    direct_rtt_ms.store(sample.max(rtt).clamp(0.0, u32::MAX as f32) as u32, Ordering::Relaxed);
                     recv.set_rtt(rtt as f64);
                     continue;
                 }
