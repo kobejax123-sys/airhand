@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { applyThemeToDoc, loadTheme, normalizeTheme, saveTheme, THEME_KEY } from "../src/lib/theme.ts";
+import { initialEnhance, loadEnhance, normalizeEnhance } from "../src/lib/enhance.ts";
+import { applyThemeToDoc, initialTheme, loadTheme, normalizeTheme, saveTheme, THEME_KEY } from "../src/lib/theme.ts";
 
 test("normalizeTheme 遇到无效值时回退到默认极光主题", () => {
   assert.equal(normalizeTheme("aurora"), "aurora");
@@ -59,4 +60,42 @@ test("applyThemeToDoc 同步设置 data-theme、colorScheme 和 meta 标签", ()
   assert.equal(doc.documentElement.dataset.theme, "aurora");
   assert.equal(doc.documentElement.style.colorScheme, "dark");
   assert.equal(metaContent, "dark");
+});
+
+test("initialTheme 优先读取桌面端注入的主题，无注入或无效值时回退", () => {
+  const g = globalThis as { __AIRHAND_THEME__?: unknown };
+  const prev = g.__AIRHAND_THEME__;
+  try {
+    g.__AIRHAND_THEME__ = "black";
+    assert.equal(initialTheme(), "black");
+    g.__AIRHAND_THEME__ = "light";
+    assert.equal(initialTheme(), "light");
+    g.__AIRHAND_THEME__ = "invalid";
+    assert.equal(initialTheme(), "aurora");
+    delete g.__AIRHAND_THEME__;
+    assert.equal(initialTheme(), "aurora");
+  } finally {
+    if (prev === undefined) delete g.__AIRHAND_THEME__;
+    else g.__AIRHAND_THEME__ = prev;
+  }
+});
+
+test("initialEnhance 优先读取桌面端注入的增强档位，无注入或无效值时回退", () => {
+  assert.equal(normalizeEnhance("invalid"), "off");
+  const g = globalThis as { __AIRHAND_ENHANCE__?: unknown };
+  const prev = g.__AIRHAND_ENHANCE__;
+  try {
+    g.__AIRHAND_ENHANCE__ = "medium";
+    assert.equal(initialEnhance(), "medium");
+    g.__AIRHAND_ENHANCE__ = "high";
+    assert.equal(initialEnhance(), "high");
+    g.__AIRHAND_ENHANCE__ = "invalid";
+    assert.equal(initialEnhance(), "off");
+    delete g.__AIRHAND_ENHANCE__;
+    assert.equal(initialEnhance(), "off");
+    assert.equal(loadEnhance({ getItem: () => "low" }), "low");
+  } finally {
+    if (prev === undefined) delete g.__AIRHAND_ENHANCE__;
+    else g.__AIRHAND_ENHANCE__ = prev;
+  }
 });

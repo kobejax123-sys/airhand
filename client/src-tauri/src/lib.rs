@@ -42,7 +42,7 @@ mod winsvc;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 use airhand_link::secure::Identity;
@@ -281,20 +281,29 @@ fn open_console(app: &AppHandle) {
                 .push(dir.clone());
             builder.data_directory(dir)
         };
+        let theme = current_theme();
+        let enhance = current_enhance();
+        let (bg, win_theme) = match theme {
+            config::Theme::Light => (tauri::window::Color(242, 245, 250, 255), tauri::Theme::Light),
+            config::Theme::Black => (tauri::window::Color(0, 0, 0, 255), tauri::Theme::Dark),
+            config::Theme::Aurora => (tauri::window::Color(9, 11, 16, 255), tauri::Theme::Dark),
+        };
         let builder = builder
             .title(console_title())
-            // 首屏就用当前语言（之后的切换通过 lang-changed 事件通知）
+            // 首屏就用当前语言、主题和画面增强（避免白/黑主题开窗闪屏）
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?};",
-                i18n::current().code()
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_ENHANCE__ = {:?};",
+                i18n::current().code(),
+                theme.code(),
+                enhance.code(),
             ))
             .inner_size(1360.0, 860.0)
             .min_inner_size(820.0, 560.0)
             .center()
             .incognito(true)
             .disable_drag_drop_handler()
-            .background_color(tauri::window::Color(9, 11, 16, 255))
-            .theme(Some(tauri::Theme::Dark));
+            .background_color(bg)
+            .theme(Some(win_theme));
         // 无边框：标题栏就是控制台顶部的标签栏（拖动、双击最大化、窗口按钮都由界面处理）。
         // macOS 保留系统的红绿灯按钮，叠在标签栏左侧（垂直居中于 40px 高的标签栏）
         #[cfg(target_os = "macos")]
@@ -321,6 +330,70 @@ fn console_title() -> String {
     tr!("Airhand 控制台", "Airhand Console")
 }
 
+static CURRENT_THEME: AtomicU8 = AtomicU8::new(0);
+static CURRENT_ENHANCE: AtomicU8 = AtomicU8::new(0);
+
+fn current_theme() -> config::Theme {
+    match CURRENT_THEME.load(Ordering::Relaxed) {
+        1 => config::Theme::Aurora,
+        2 => config::Theme::Light,
+        3 => config::Theme::Black,
+        _ => {
+            let t = config::settings().theme.unwrap_or_default();
+            let _ = CURRENT_THEME.compare_exchange(0, t as u8, Ordering::Relaxed, Ordering::Relaxed);
+            t
+        }
+    }
+}
+
+fn current_enhance() -> config::Enhance {
+    match CURRENT_ENHANCE.load(Ordering::Relaxed) {
+        1 => config::Enhance::Off,
+        2 => config::Enhance::Low,
+        3 => config::Enhance::Medium,
+        4 => config::Enhance::High,
+        _ => {
+            let e = config::settings().enhance.unwrap_or_default();
+            let _ =
+                CURRENT_ENHANCE.compare_exchange(0, e as u8, Ordering::Relaxed, Ordering::Relaxed);
+            e
+        }
+    }
+}
+
+enum PrefChange {
+    Lang(Lang),
+    Theme(config::Theme),
+    Enhance(config::Enhance),
+}
+
+/// 把界面偏好写进 config.toml。Windows 安装版：配置文件由服务里的被控端维护，经命名管道交给它写。
+fn save_pref(state: &AppState, pref: PrefChange) {
+    #[cfg(windows)]
+    if state.service_mode {
+        if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+            link.send(match pref {
+                PrefChange::Lang(lang) => winsvc::ipc::ToAgent::SetLanguage { lang },
+                PrefChange::Theme(theme) => winsvc::ipc::ToAgent::SetTheme { theme },
+                PrefChange::Enhance(enhance) => winsvc::ipc::ToAgent::SetEnhance { enhance },
+            });
+        }
+        return;
+    }
+    #[cfg(not(windows))]
+    let _ = state;
+    std::thread::spawn(move || {
+        let (what, res) = match pref {
+            PrefChange::Lang(lang) => ("the UI language", config::save_language(lang)),
+            PrefChange::Theme(theme) => ("the UI theme", config::save_theme(theme)),
+            PrefChange::Enhance(enhance) => ("image enhance", config::save_enhance(enhance)),
+        };
+        if let Err(e) = res {
+            warn!("can't save {what}: {e:#}");
+        }
+    });
+}
+
 /// 切换界面语言（托盘菜单或控制台），记进配置文件：选过一次之后不再跟随系统语言。
 fn set_lang(app: &AppHandle, lang: Lang) {
     let state = app.state::<AppState>();
@@ -328,28 +401,9 @@ fn set_lang(app: &AppHandle, lang: Lang) {
         info!(?lang, "switching UI language");
     }
     // 选的和现在的一样也记下：可能只是碰巧和系统语言一样，用户选的是它
-    save_language(&state, lang);
+    save_pref(&state, PrefChange::Lang(lang));
     // 总是通知状态循环刷新托盘菜单：勾选项被点击时系统会自动翻转勾选状态，需要重建菜单恢复
     state.hub.send_modify(|_| {});
-}
-
-/// 把选的界面语言记进 config.toml。Windows 安装版：配置文件由服务里的被控端维护，经命名管道交给它写
-/// （它也换成这个语言：它写进配置文件的说明按这个语言写）
-fn save_language(state: &AppState, lang: Lang) {
-    #[cfg(windows)]
-    if state.service_mode {
-        if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
-            link.send(winsvc::ipc::ToAgent::SetLanguage { lang });
-        }
-        return;
-    }
-    #[cfg(not(windows))]
-    let _ = state;
-    std::thread::spawn(move || {
-        if let Err(e) = config::save_language(lang) {
-            warn!("can't save the UI language: {e:#}");
-        }
-    });
 }
 
 fn on_console_destroyed(app: &AppHandle) {
@@ -677,6 +731,20 @@ fn set_language(app: AppHandle, lang: Lang) {
     set_lang(&app, lang);
 }
 
+/// 控制台切换界面主题
+#[tauri::command]
+fn set_theme(state: tauri::State<'_, AppState>, theme: config::Theme) {
+    CURRENT_THEME.store(theme as u8, Ordering::Relaxed);
+    save_pref(&state, PrefChange::Theme(theme));
+}
+
+/// 控制台切换画面增强档位
+#[tauri::command]
+fn set_enhance(state: tauri::State<'_, AppState>, enhance: config::Enhance) {
+    CURRENT_ENHANCE.store(enhance as u8, Ordering::Relaxed);
+    save_pref(&state, PrefChange::Enhance(enhance));
+}
+
 /// 控制台和控制端服务之间的 WebSocket 地址：会话、画面、声音都走它，不走 Tauri 的 IPC（见 [`console`]）
 #[tauri::command]
 async fn console_url(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<String, Problem> {
@@ -852,6 +920,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             console_url,
             set_language,
+            set_theme,
+            set_enhance,
             clipboard_text,
             set_fullscreen,
             window_fullscreen,

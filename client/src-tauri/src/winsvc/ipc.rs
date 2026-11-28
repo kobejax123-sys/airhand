@@ -95,6 +95,14 @@ pub enum ToAgent {
     SetLanguage {
         lang: crate::i18n::Lang,
     },
+    /// 控制台选的界面主题：写进 config.toml
+    SetTheme {
+        theme: crate::config::Theme,
+    },
+    /// 控制台选的画面增强档位：写进 config.toml
+    SetEnhance {
+        enhance: crate::config::Enhance,
+    },
     /// 托盘菜单里的"结束远程后锁屏"（见 `crate::host::ending`）：写进 config.toml，马上生效
     SetLockOnEnd {
         on: bool,
@@ -285,6 +293,23 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 Err(e) => warn!("can't save the UI language: {e}"),
             }
         }
+        ToAgent::SetTheme { theme } => {
+            let r = tokio::task::spawn_blocking(move || crate::config::save_theme(theme)).await;
+            match r {
+                Ok(Ok(())) => info!(?theme, "UI theme saved"),
+                Ok(Err(e)) => warn!("can't save the UI theme: {e:#}"),
+                Err(e) => warn!("can't save the UI theme: {e}"),
+            }
+        }
+        ToAgent::SetEnhance { enhance } => {
+            let r =
+                tokio::task::spawn_blocking(move || crate::config::save_enhance(enhance)).await;
+            match r {
+                Ok(Ok(())) => info!(?enhance, "image enhance saved"),
+                Ok(Err(e)) => warn!("can't save image enhance: {e:#}"),
+                Err(e) => warn!("can't save image enhance: {e}"),
+            }
+        }
         ToAgent::SetLockOnEnd { on } => {
             let hub = hub.clone();
             let _ =
@@ -363,6 +388,22 @@ impl Drop for AgentLink {
     }
 }
 
+#[derive(Default)]
+struct PendingPrefs {
+    lang: Option<ToAgent>,
+    theme: Option<ToAgent>,
+    enhance: Option<ToAgent>,
+}
+
+impl PendingPrefs {
+    fn take_all(&mut self) -> Vec<ToAgent> {
+        [self.lang.take(), self.theme.take(), self.enhance.take()]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+}
+
 async fn run(
     hub: StatusHub,
     mut rx: mpsc::UnboundedReceiver<ToAgent>,
@@ -370,12 +411,14 @@ async fn run(
 ) {
     let name = pipe_name(my_session());
     let mut seen_running = false;
-    // 断开期间选的界面语言：连上之后先发它，不然就没记进配置文件
-    let mut lang = None;
+    // 断开期间选的界面偏好：连上之后再补发，不然就没记进配置文件
+    let mut pending = PendingPrefs::default();
     loop {
         match open(&name) {
             Ok(pipe) => {
-                if let Err(e) = talk(pipe, &hub, &mut rx, &mut seen_running, lang.take()).await {
+                if let Err(e) =
+                    talk(pipe, &hub, &mut rx, &mut seen_running, pending.take_all()).await
+                {
                     debug!("lost the connection to the host: {e:#}");
                 }
                 hub.send_modify(|s| {
@@ -391,10 +434,13 @@ async fn run(
             }
             Err(_) => {}
         }
-        // 断开期间的命令作废，选的界面语言除外（只留最后一次）
+        // 断开期间的命令作废，界面偏好除外（每种只留最后一次）
         while let Ok(msg) = rx.try_recv() {
-            if matches!(msg, ToAgent::SetLanguage { .. }) {
-                lang = Some(msg);
+            match msg {
+                ToAgent::SetLanguage { .. } => pending.lang = Some(msg),
+                ToAgent::SetTheme { .. } => pending.theme = Some(msg),
+                ToAgent::SetEnhance { .. } => pending.enhance = Some(msg),
+                _ => {}
             }
         }
         let (state, console) = tokio::task::spawn_blocking(|| {
@@ -481,11 +527,11 @@ async fn talk(
     hub: &StatusHub,
     rx: &mut mpsc::UnboundedReceiver<ToAgent>,
     seen_running: &mut bool,
-    first: Option<ToAgent>,
+    pending: Vec<ToAgent>,
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();
-    if let Some(msg) = first {
+    for msg in pending {
         send_line(&mut w, &msg).await?;
     }
     loop {

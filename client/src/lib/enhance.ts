@@ -14,6 +14,28 @@ import { fitSize } from "./fit.ts";
 
 export type EnhanceLevel = "off" | "low" | "medium" | "high";
 export const ENHANCE_LEVELS: EnhanceLevel[] = ["off", "low", "medium", "high"];
+export const ENHANCE_KEY = "airhand.enhance";
+
+export function normalizeEnhance(value: string | null | undefined): EnhanceLevel {
+  return ENHANCE_LEVELS.find((l) => l === value) ?? "off";
+}
+
+export function loadEnhance(storage: Pick<Storage, "getItem"> | undefined = globalThis.localStorage): EnhanceLevel {
+  try {
+    return normalizeEnhance(storage?.getItem(ENHANCE_KEY));
+  } catch {
+    return "off";
+  }
+}
+
+/** 初始画面增强：桌面版优先读取由 Rust 注入的 config.toml 设置，否则回退到 localStorage */
+export function initialEnhance(): EnhanceLevel {
+  const injected = (globalThis as { __AIRHAND_ENHANCE__?: unknown }).__AIRHAND_ENHANCE__;
+  if (typeof injected === "string" && ENHANCE_LEVELS.includes(injected as EnhanceLevel)) {
+    return injected as EnhanceLevel;
+  }
+  return loadEnhance();
+}
 
 /**
  * 锐化的强度：CAS 的 peak（反差很小的地方，中心像素比四邻平均多出的部分放大 4|p|/(1+4p) 倍）。

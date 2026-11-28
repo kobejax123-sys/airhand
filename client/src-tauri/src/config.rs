@@ -98,6 +98,69 @@ const KEEP_CHECK: Duration = if cfg!(test) {
     Duration::from_secs(3)
 };
 
+/// 控制台界面主题（`theme`，与前端 `src/lib/theme.ts` 一致）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[repr(u8)]
+pub enum Theme {
+    #[default]
+    Aurora = 1,
+    Light = 2,
+    Black = 3,
+}
+
+impl Theme {
+    pub fn code(self) -> &'static str {
+        match self {
+            Theme::Aurora => "aurora",
+            Theme::Light => "light",
+            Theme::Black => "black",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code.trim() {
+            "aurora" => Some(Theme::Aurora),
+            "light" => Some(Theme::Light),
+            "black" => Some(Theme::Black),
+            _ => None,
+        }
+    }
+}
+
+/// 控制台画面增强档位（`enhance`，与前端 `src/lib/enhance.ts` 一致）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[repr(u8)]
+pub enum Enhance {
+    #[default]
+    Off = 1,
+    Low = 2,
+    Medium = 3,
+    High = 4,
+}
+
+impl Enhance {
+    pub fn code(self) -> &'static str {
+        match self {
+            Enhance::Off => "off",
+            Enhance::Low => "low",
+            Enhance::Medium => "medium",
+            Enhance::High => "high",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code.trim() {
+            "off" => Some(Enhance::Off),
+            "low" => Some(Enhance::Low),
+            "medium" => Some(Enhance::Medium),
+            "high" => Some(Enhance::High),
+            _ => None,
+        }
+    }
+}
+
 /// 进程启动时读到的配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -109,6 +172,10 @@ pub struct Settings {
     pub autostart: bool,
     /// 界面语言（`language`）：托盘菜单、控制台里选过的。`None`：没选过，跟随系统语言
     pub language: Option<Lang>,
+    /// 控制台界面主题（`theme`）：`None`：没选过，使用默认极光主题
+    pub theme: Option<Theme>,
+    /// 控制台画面增强（`enhance`）：`None`：没选过，默认关闭
+    pub enhance: Option<Enhance>,
     /// 允许控制端打开防窥模式（`privacy_mode`，Windows 装了虚拟显示器驱动时、macOS 有"辅助功能"权限时有用，
     /// 见 `host::virtual_display`）。
     /// 模板里没有它：要禁止时手动写上 `privacy_mode = false`
@@ -134,6 +201,8 @@ impl Default for Settings {
             server_fp: DEFAULT_SERVER_FP.to_string(),
             autostart: true,
             language: None,
+            theme: None,
+            enhance: None,
             privacy_mode: true,
             lock_on_end: true,
             prevent_sleep: false,
@@ -261,6 +330,18 @@ fn parse(text: &str) -> Result<Settings> {
         s.language = Lang::from_code(v);
         if s.language.is_none() {
             warn!("config.toml: unknown language {v:?}, following the system language");
+        }
+    }
+    if let Some(v) = doc.get("theme").and_then(|v| v.as_str()) {
+        s.theme = Theme::from_code(v);
+        if s.theme.is_none() {
+            warn!("config.toml: unknown theme {v:?}, using default aurora");
+        }
+    }
+    if let Some(v) = doc.get("enhance").and_then(|v| v.as_str()) {
+        s.enhance = Enhance::from_code(v);
+        if s.enhance.is_none() {
+            warn!("config.toml: unknown enhance {v:?}, using default off");
         }
     }
     if let Some(t) = doc.get("code").and_then(|v| v.as_table_like()) {
@@ -718,6 +799,20 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     {
         put_language(&mut doc, lang);
     }
+    if let Some(theme) = old
+        .get("theme")
+        .and_then(Item::as_str)
+        .and_then(Theme::from_code)
+    {
+        put_theme(&mut doc, theme);
+    }
+    if let Some(enhance) = old
+        .get("enhance")
+        .and_then(Item::as_str)
+        .and_then(Enhance::from_code)
+    {
+        put_enhance(&mut doc, enhance);
+    }
     if let Some(on) = old.get("lock_on_end").and_then(Item::as_bool) {
         put_lock_on_end(&mut doc, on);
     }
@@ -970,6 +1065,37 @@ fn put_language(doc: &mut DocumentMut, lang: Lang) {
     );
 }
 
+/// 保存选的控制台界面主题
+pub fn save_theme(theme: Theme) -> Result<()> {
+    edit(|doc| {
+        put_theme(doc, theme);
+        Ok(())
+    })
+}
+
+/// 写入 `theme`（模板里没有：默认极光。加上时带一段说明）
+fn put_theme(doc: &mut DocumentMut, theme: Theme) {
+    put_setting(doc, "theme", toml_edit::value(theme.code()), theme_note);
+}
+
+/// 保存选的控制台画面增强档位
+pub fn save_enhance(enhance: Enhance) -> Result<()> {
+    edit(|doc| {
+        put_enhance(doc, enhance);
+        Ok(())
+    })
+}
+
+/// 写入 `enhance`（模板里没有：默认关闭。加上时带一段说明）
+fn put_enhance(doc: &mut DocumentMut, enhance: Enhance) {
+    put_setting(
+        doc,
+        "enhance",
+        toml_edit::value(enhance.code()),
+        enhance_note,
+    );
+}
+
 /// 保存"结束远程后锁屏"（托盘菜单里切换的）
 pub fn save_lock_on_end(on: bool) -> Result<()> {
     edit(|doc| {
@@ -1044,6 +1170,22 @@ fn language_note() -> String {
     tr!(
         "# 界面语言：\"zh\"（简体中文）或 \"en\"（English），在托盘菜单或控制台里切换时记下。删掉这一项就跟随系统语言\n",
         "# UI language: \"zh\" (Simplified Chinese) or \"en\" (English), saved when you switch it in the tray menu or the console. Delete this line to follow the system language\n"
+    )
+}
+
+/// `theme` 前面的说明
+fn theme_note() -> String {
+    tr!(
+        "# 控制台主题：\"aurora\"（极光）、\"light\"（白色）或 \"black\"（黑色），在控制台设置里切换时记下\n",
+        "# Console theme: \"aurora\", \"light\" or \"black\", saved when you switch it in console settings\n"
+    )
+}
+
+/// `enhance` 前面的说明
+fn enhance_note() -> String {
+    tr!(
+        "# 画面增强：\"off\"（关）、\"low\"（弱）、\"medium\"（中）或 \"high\"（强），在画质面板里切换时记下\n",
+        "# Image enhancement: \"off\", \"low\", \"medium\" or \"high\", saved when you switch it in the quality panel\n"
     )
 }
 
@@ -1839,6 +1981,30 @@ mod tests {
         let again = regenerate(Some(&text)).unwrap().to_string();
         assert_eq!(parse(&again).unwrap().language, Some(Lang::Zh));
         assert_eq!(again.matches("language = ").count(), 1);
+    }
+
+    #[test]
+    fn theme_and_enhance_are_saved() {
+        let mut doc: DocumentMut = template().parse().unwrap();
+        put_theme(&mut doc, Theme::Light);
+        put_enhance(&mut doc, Enhance::Medium);
+        let text = doc.to_string();
+        let s = parse(&text).unwrap();
+        assert_eq!(s.theme, Some(Theme::Light));
+        assert_eq!(s.enhance, Some(Enhance::Medium));
+
+        put_theme(&mut doc, Theme::Black);
+        put_enhance(&mut doc, Enhance::High);
+        let updated = doc.to_string();
+        assert_eq!(updated.matches("theme = ").count(), 1);
+        assert_eq!(updated.matches("enhance = ").count(), 1);
+
+        let again = regenerate(Some(&updated)).unwrap().to_string();
+        let reread = parse(&again).unwrap();
+        assert_eq!(reread.theme, Some(Theme::Black));
+        assert_eq!(reread.enhance, Some(Enhance::High));
+        assert_eq!(again.matches("theme = ").count(), 1);
+        assert_eq!(again.matches("enhance = ").count(), 1);
     }
 
     /// 我的设备写在 [code] 后面，带一段说明；再次保存时整个换掉，说明只有一份；删光了就没有 [[device]]

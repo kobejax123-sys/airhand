@@ -2,13 +2,13 @@
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import type { AppInfo, Codec, Problem, QualitySettings, SavedDevice, ServerState } from "./api";
+import { api, type AppInfo, type Codec, type Problem, type QualitySettings, type SavedDevice, type ServerState } from "./api";
 import { fmtCode } from "./devices";
-import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
+import { ENHANCE_KEY, type EnhanceLevel, initialEnhance } from "./enhance";
 import { syncPopoutThemes } from "./popout";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import type { RemoteSession } from "./session";
-import { applyThemeToDoc, loadTheme, saveTheme, type Theme } from "./theme";
+import { applyThemeToDoc, initialTheme, saveTheme, type Theme } from "./theme";
 
 /** "new" = 新建连接标签，"grid" = 多屏总览，其余为会话 id */
 export type View = "new" | "grid" | string;
@@ -72,21 +72,10 @@ interface State {
 }
 
 const MAX_RECENT = 8;
-const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 
-const initialTheme = loadTheme();
-applyThemeToDoc(globalThis.document, initialTheme);
-
-/** 上次选的画面增强（读不到就是关） */
-export function loadEnhance(): EnhanceLevel {
-  try {
-    const v = globalThis.localStorage?.getItem(ENHANCE_KEY);
-    return ENHANCE_LEVELS.find((l) => l === v) ?? "off";
-  } catch {
-    return "off";
-  }
-}
+const theme0 = initialTheme();
+applyThemeToDoc(globalThis.document, theme0);
 
 /** 本地光标的设置（读不到就是打开） */
 export function loadLocalCursor(): boolean {
@@ -128,9 +117,9 @@ let state: State = {
   app: null,
   decoders: ["h264"],
   immersive: false,
-  enhance: loadEnhance(),
+  enhance: initialEnhance(),
   localCursor: loadLocalCursor(),
-  theme: initialTheme,
+  theme: theme0,
 };
 
 const listeners = new Set<() => void>();
@@ -210,10 +199,11 @@ export const store = {
     set({ view, immersive: view === "new" || view === "grid" ? false : state.immersive });
   },
   setImmersive: (immersive: boolean) => set({ immersive }),
-  /** 画面增强：记下来，所有会话马上按它重画 */
+  /** 画面增强：桌面版写进 config.toml，网页版记在 localStorage；所有会话马上按它重画 */
   setEnhance: (enhance: EnhanceLevel) => {
     if (enhance === state.enhance) return;
     saveLocal(ENHANCE_KEY, enhance);
+    void api.setEnhance(enhance);
     set({ enhance });
     for (const s of state.sessions) s.refreshLayout();
   },
@@ -224,10 +214,11 @@ export const store = {
     set({ localCursor });
     for (const s of state.sessions) s.refreshCursor();
   },
-  /** 切换界面主题（极光 / 白色 / 黑色），立即作用于主窗口和弹出窗口 */
+  /** 切换界面主题（极光 / 白色 / 黑色）：桌面版写进 config.toml，网页版记在 localStorage，立即作用于主窗口和弹出窗口 */
   setTheme: (theme: Theme) => {
     if (theme === state.theme) return;
     saveTheme(theme);
+    void api.setTheme(theme);
     applyThemeToDoc(globalThis.document, theme);
     syncPopoutThemes(theme);
     set({ theme });
