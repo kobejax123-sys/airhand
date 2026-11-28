@@ -1,35 +1,73 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- Airhand 图标：渐变圆角方块 + 远程光标 + "空中"信号波 -->
+  <!-- Airhand 图标：极光蓝青立体圆角方块 + 扇形信号波 + 精密双折面光标 -->
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#7B5CFF"/>
-      <stop offset="0.52" stop-color="#4C7DFF"/>
-      <stop offset="1" stop-color="#12D3EE"/>
+    <linearGradient id="bg" x1="0.08" y1="0.04" x2="0.92" y2="0.96">
+      <stop offset="0" stop-color="#0099FF"/>
+      <stop offset="0.48" stop-color="#0066FF"/>
+      <stop offset="1" stop-color="#003ED6"/>
     </linearGradient>
-    <radialGradient id="glow" cx="0.22" cy="0.12" r="0.9">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.34"/>
-      <stop offset="0.6" stop-color="#FFFFFF" stop-opacity="0"/>
+    <radialGradient id="cyanSweep" cx="0.14" cy="0.88" r="0.82">
+      <stop offset="0" stop-color="#00F0FF" stop-opacity="0.72"/>
+      <stop offset="0.48" stop-color="#00C8FF" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#0099FF" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="cursor" x1="0" y1="0" x2="0.6" y2="1">
+    <radialGradient id="topGlow" cx="0.26" cy="0.12" r="0.72">
+      <stop offset="0" stop-color="#7CEEFF" stop-opacity="0.42"/>
+      <stop offset="0.52" stop-color="#38B6FF" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#0066FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="depth" cx="0.88" cy="0.90" r="0.72">
+      <stop offset="0" stop-color="#001A75" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#001A75" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.58"/>
+      <stop offset="0.48" stop-color="#99ECFF" stop-opacity="0.24"/>
+      <stop offset="1" stop-color="#60A5FA" stop-opacity="0.42"/>
+    </linearGradient>
+    <linearGradient id="wingL" x1="0" y1="0" x2="0.4" y2="1">
       <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#E4EEFF"/>
+      <stop offset="1" stop-color="#EEF7FF"/>
+    </linearGradient>
+    <linearGradient id="wingR" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#D4ECFF"/>
+      <stop offset="1" stop-color="#A6D5FF"/>
+    </linearGradient>
+    <linearGradient id="waveGrad" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#DDF6FF"/>
+      <stop offset="1" stop-color="#FFFFFF"/>
     </linearGradient>
     <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="20" stdDeviation="24" flood-color="#160F5C" flood-opacity="0.38"/>
+      <feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#001A66" flood-opacity="0.42"/>
     </filter>
+    <filter id="waveShadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#002280" flood-opacity="0.30"/>
+    </filter>
+    <clipPath id="cursorClip">
+      <path d="M 476 422 C 476 410 490 406 498 414 L 784 676 C 794 685 788 700 774 700 L 648 700 L 712 838 C 716 846 712 856 704 860 L 652 884 C 644 888 634 884 630 876 L 566 738 L 494 804 C 484 812 468 806 468 792 L 468 428 Z"/>
+    </clipPath>
   </defs>
 
   <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#bg)"/>
-  <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#glow)"/>
-  <rect x="34" y="34" width="956" height="956" rx="222" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="4"/>
+  <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#cyanSweep)"/>
+  <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#topGlow)"/>
+  <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#depth)"/>
+  <rect x="39" y="39" width="946" height="946" rx="217" fill="none" stroke="url(#rim)" stroke-width="14"/>
 
   <!-- 信号波：以光标尖端为圆心 -->
-  <g fill="none" stroke="#FFFFFF" stroke-linecap="round" filter="url(#shadow)">
-    <path d="M 330 409 A 154 154 0 0 1 484 255" stroke-width="54" stroke-opacity="0.95"/>
-    <path d="M 226 409 A 258 258 0 0 1 484 151" stroke-width="54" stroke-opacity="0.6"/>
+  <g fill="none" stroke-linecap="round" filter="url(#waveShadow)">
+    <path d="M 328 462 A 154 154 0 0 1 516 274" stroke="url(#waveGrad)" stroke-width="52" stroke-opacity="0.98"/>
+    <path d="M 224 490 A 262 262 0 0 1 544 170" stroke="url(#waveGrad)" stroke-width="52" stroke-opacity="0.62"/>
   </g>
 
-  <!-- 光标 -->
-  <path filter="url(#shadow)" fill="url(#cursor)" stroke="url(#cursor)" stroke-width="44" stroke-linejoin="round"
-        d="M 484 409 L 484 783 L 583 700 L 645 846 L 708 820 L 645 674 L 770 674 Z"/>
+  <!-- 精密双折面光标 -->
+  <g filter="url(#shadow)">
+    <g clip-path="url(#cursorClip)">
+      <rect x="440" y="390" width="380" height="520" fill="url(#wingL)"/>
+      <polygon points="476,418 820,418 820,910 676,910 572,684" fill="url(#wingR)"/>
+      <line x1="478" y1="424" x2="672" y2="876" stroke="#FFFFFF" stroke-width="5" stroke-opacity="0.60"/>
+    </g>
+    <path fill="none" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="4" stroke-linejoin="round"
+          d="M 476 422 C 476 410 490 406 498 414 L 784 676 C 794 685 788 700 774 700 L 648 700 L 712 838 C 716 846 712 856 704 860 L 652 884 C 644 888 634 884 630 876 L 566 738 L 494 804 C 484 812 468 806 468 792 L 468 428 Z"/>
+  </g>
 </svg>
