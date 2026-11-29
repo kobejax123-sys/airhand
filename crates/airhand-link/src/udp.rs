@@ -18,27 +18,49 @@ const MIN_BUFFER: usize = 256 << 10;
 
 /// 绑定一个 UDP socket，收发缓冲区尽量调大到 [`BUFFER`]。`dual`：IPv6 的 socket 同时收发 IPv4（关掉 `IPV6_V6ONLY`）
 pub fn bind(addr: SocketAddr, dual: bool) -> io::Result<UdpSocket> {
+    bind_inner(addr, dual, true)
+}
+
+/// 绑定一个用于辅助打洞的轻量 UDP socket（不预先申请 8 MiB 收发缓冲）
+#[cfg(feature = "client")]
+pub(crate) fn bind_small(addr: SocketAddr, dual: bool) -> io::Result<UdpSocket> {
+    bind_inner(addr, dual, false)
+}
+
+/// 辅助打洞 socket 胜出后，再把收发缓冲区调大到 [`BUFFER`]
+#[cfg(feature = "client")]
+pub(crate) fn enlarge_udp(socket: &UdpSocket) {
+    let s = socket2::SockRef::from(socket);
+    enlarge(|n| s.set_recv_buffer_size(n));
+    enlarge(|n| s.set_send_buffer_size(n));
+}
+
+fn bind_inner(addr: SocketAddr, dual: bool, large: bool) -> io::Result<UdpSocket> {
     let s = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
     if dual {
         s.set_only_v6(false)?;
     }
-    enlarge(|n| s.set_recv_buffer_size(n));
-    enlarge(|n| s.set_send_buffer_size(n));
+    if large {
+        enlarge(|n| s.set_recv_buffer_size(n));
+        enlarge(|n| s.set_send_buffer_size(n));
+    }
     s.bind(&addr.into())?;
-    let (recv, send) = (
-        s.recv_buffer_size().unwrap_or(0),
-        s.send_buffer_size().unwrap_or(0),
-    );
-    debug!(%addr, recv, send, "UDP socket buffers");
-    // Linux 报告的是设上的两倍；被 rmem_max 截掉的话远小于想要的
-    static WARNED: AtomicBool = AtomicBool::new(false);
-    if recv.min(send) < BUFFER / 2 && !WARNED.swap(true, Ordering::Relaxed) {
-        warn!(
-            recv,
-            send,
-            "the system capped the UDP socket buffers (Linux: raise net.core.rmem_max and net.core.wmem_max to {BUFFER}); \
-             high bitrates may drop packets"
+    if large {
+        let (recv, send) = (
+            s.recv_buffer_size().unwrap_or(0),
+            s.send_buffer_size().unwrap_or(0),
         );
+        debug!(%addr, recv, send, "UDP socket buffers");
+        // Linux 报告的是设上的两倍；被 rmem_max 截掉的话远小于想要的
+        static WARNED: AtomicBool = AtomicBool::new(false);
+        if recv.min(send) < BUFFER / 2 && !WARNED.swap(true, Ordering::Relaxed) {
+            warn!(
+                recv,
+                send,
+                "the system capped the UDP socket buffers (Linux: raise net.core.rmem_max and net.core.wmem_max to {BUFFER}); \
+                 high bitrates may drop packets"
+            );
+        }
     }
     Ok(s.into())
 }

@@ -273,21 +273,78 @@ impl Punch {
     }
 }
 
+/// 胜出的辅助打洞 socket：保活对应 [`quinn::Endpoint`] 直到直连结束
+pub(crate) struct AuxKeep {
+    _endpoint: quinn::Endpoint,
+}
+
+impl AuxKeep {
+    pub(crate) fn new(endpoint: quinn::Endpoint, raw: std::net::UdpSocket) -> Self {
+        crate::udp::enlarge_udp(&raw);
+        Self {
+            _endpoint: endpoint,
+        }
+    }
+}
+
 /// [`bind`] 的结果：交给 quinn 的 socket、打洞用的句柄、quinn 的运行时
 pub(crate) type Bound = (Arc<dyn AsyncUdpSocket>, Punch, Arc<dyn Runtime>);
 
-/// 绑定一个给 quinn 用、也能打洞的 UDP socket：双栈的；开不了双栈时按 `peer`（要连的服务器）的地址族开
+/// 绑定一个给 quinn 用、也能打洞的 UDP socket：连 IPv6 或本机有公网 IPv6 时开双栈 `[::]:0`，纯 IPv4 环境直接绑 `0.0.0.0:0`
 pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
     let runtime =
         quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
-    let socket = crate::udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true).or_else(|_| {
-        let any: SocketAddr = if peer.is_ipv6() {
-            (Ipv6Addr::UNSPECIFIED, 0).into()
-        } else {
-            (Ipv4Addr::UNSPECIFIED, 0).into()
-        };
-        crate::udp::bind(any, false)
-    })?;
+    let socket = bind_udp(peer, true)?;
+    wrap_socket(socket, runtime)
+}
+
+/// 绑定一个轻量辅助打洞 socket，同时返回克隆句柄，仅在胜出后调大缓冲区
+pub(crate) fn bind_aux(peer: SocketAddr) -> io::Result<(Bound, std::net::UdpSocket)> {
+    let runtime =
+        quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
+    let socket = bind_udp(peer, false)?;
+    let raw = socket.try_clone()?;
+    let bound = wrap_socket(socket, runtime)?;
+    Ok((bound, raw))
+}
+
+fn has_global_ipv6() -> bool {
+    if_addrs::get_if_addrs().is_ok_and(|ifs| {
+        ifs.into_iter().any(|i| {
+            i.is_oper_up()
+                && matches!(
+                    i.ip().to_canonical(),
+                    std::net::IpAddr::V6(v6)
+                        if super::usable_ip(std::net::IpAddr::V6(v6))
+                            && (v6.segments()[0] & 0xe000) == 0x2000
+                )
+        })
+    })
+}
+
+fn bind_udp(peer: SocketAddr, large: bool) -> io::Result<std::net::UdpSocket> {
+    let bind_fn = if large {
+        crate::udp::bind
+    } else {
+        crate::udp::bind_small
+    };
+    let single_family: SocketAddr = if peer.is_ipv6() {
+        (Ipv6Addr::UNSPECIFIED, 0).into()
+    } else {
+        (Ipv4Addr::UNSPECIFIED, 0).into()
+    };
+    // 只有连向 IPv6 节点或主 socket 且本机有公网 IPv6 时才开双栈 [::]:0；
+    // Windows 等环境下双栈 socket 走 ::ffff:IPv4 主动打洞会被状态追踪拦截，纯 IPv4 直接用 0.0.0.0:0
+    let want_dual = large && (peer.is_ipv6() || has_global_ipv6());
+    if want_dual {
+        let dual: SocketAddr = (Ipv6Addr::UNSPECIFIED, 0).into();
+        bind_fn(dual, true).or_else(|_| bind_fn(single_family, false))
+    } else {
+        bind_fn(single_family, false)
+    }
+}
+
+fn wrap_socket(socket: std::net::UdpSocket, runtime: Arc<dyn Runtime>) -> io::Result<Bound> {
     let socket = Arc::new(PunchSocket {
         inner: runtime.wrap_udp_socket(socket)?,
         probes: Mutex::default(),
@@ -329,5 +386,12 @@ mod tests {
         assert_eq!(probe_token(&h, &c, 1), probe_token(&h, &c, 1));
         assert_ne!(probe_token(&h, &c, 1), probe_token(&h, &c, 2));
         assert_ne!(probe_token(&h, &c, 1), probe_token(&c, &h, 1));
+    }
+
+    #[test]
+    fn bind_aux_matches_ipv4_target_family() {
+        let target: SocketAddr = "203.0.113.9:5000".parse().unwrap();
+        let sock = bind_udp(target, false).unwrap();
+        assert!(sock.local_addr().unwrap().is_ipv4());
     }
 }

@@ -23,7 +23,10 @@ use tracing::{debug, info, warn};
 
 use super::select::{PROBE_EVERY, Selector, Switch};
 use super::tls::{self, Cert};
-use super::{ProbeKind, Punch, Via, candidates, probe_token, usable};
+use super::{
+    AuxKeep, ProbeKind, Punch, Via, bind_aux, candidates, primary_public_v4, probe_token,
+    spray_ports, usable,
+};
 use crate::clock::now_us;
 use crate::host::{Acks, Outbox, Request};
 use crate::lanes::{Feed, accept_direct, open_lane};
@@ -36,16 +39,24 @@ const MAX_ARRIVING: usize = 8;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// 收到控制端的回答之后最多等它连过来这么久；连过来的连接最多等它的回答这么久（回答和连接谁先到都可能）
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// 第 1 轮常规打洞的快速超时：正常网络 1 秒内即可直连，超时后迅速切入第 2 轮增强打洞
+const ROUND_1_TIMEOUT: Duration = Duration::from_millis(1800);
 /// 打洞探测包每隔这么久发一轮，发这么多轮（约 3.2 秒）
 const PUNCH_EVERY: Duration = Duration::from_millis(80);
 const PUNCHES: usize = 40;
+/// 第 2 轮起针对对称 NAT / CGNAT 的辅助多端口数与喷洒端口数
+const AUX_HOST_SOCKETS: usize = 96;
+const SPRAY_PORTS_COUNT: usize = 1024;
+const SPRAY_BATCH: usize = 64;
+const AUX_PUNCH_EVERY: Duration = Duration::from_millis(500);
+const AUX_PUNCHES: usize = 5;
 /// 直连断了之后过这么久再来一轮
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
-/// 打不通（例如对称 NAT 或中转偶发抖动）：先快速重试一次，之后间隔拉长，最后不再试
+/// 打不通（例如对称 NAT 或中转偶发抖动）：第 1 轮失败后立即转入第 2 轮增强打洞，之后间隔拉长，最后不再试
 const RETRY_AFTER_FAILURE: [Duration; 3] = [
-    Duration::from_secs(3),
-    Duration::from_secs(10),
-    Duration::from_secs(30),
+    Duration::from_millis(150),
+    Duration::from_secs(6),
+    Duration::from_secs(20),
 ];
 
 #[derive(Default)]
@@ -216,13 +227,13 @@ pub(crate) async fn run(mut s: Session) {
         let conn = establish(&mut s, round).await;
         drop(offering);
         let used = match conn {
-            Some((conn, first)) => {
+            Some((conn, first, aux_keep)) => {
                 info!(
                     session_id = s.session_id,
                     peer = %conn.remote_address(),
                     "direct path established"
                 );
-                serve(&mut s, conn, first).await
+                serve(&mut s, conn, first, aux_keep).await
             }
             None => false,
         };
@@ -248,8 +259,8 @@ pub(crate) async fn run(mut s: Session) {
     }
 }
 
-/// 等控制端回答这一轮、打洞、等它连过来。返回它用的那条连接和它在上面开的第一条流（见 [`chosen`]）
-async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStream)> {
+/// 等控制端回答这一轮、打洞、等它连过来。返回它用的那条连接、它在上面开的第一条流以及可选的辅助保活端点（见 [`chosen`]）
+async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStream, Option<AuxKeep>)> {
     let answer = tokio::time::timeout(ANSWER_TIMEOUT, async {
         loop {
             let a = s.answers.recv().await?;
@@ -266,11 +277,90 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
     let token = probe_token(&hub.cert.fingerprint, &answer.cert, round);
     let (mut probes, _probe_guard) = hub.punch.listen(token);
     let mut addrs = usable(&answer.addrs, &hub.endpoint);
+    let spray_targets: Vec<SocketAddr> = if round >= 2 {
+        primary_public_v4(&addrs)
+            .map(|pub_v4| {
+                spray_ports(pub_v4.port(), round, SPRAY_PORTS_COUNT)
+                    .into_iter()
+                    .map(|p| SocketAddr::new(pub_v4.ip(), p))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    // 第 2 轮起额外打开一批辅助打洞 socket，向控制端主端口打洞（在对称 NAT 上打开多个映射）并接受握手
+    let (aux_tx, mut aux_arrived) = mpsc::channel(AUX_HOST_SOCKETS);
+    let mut _aux_guards = Vec::new();
+    let mut aux_tasks = JoinSet::new();
+    let mut aux_count = 0usize;
+    if round >= 2
+        && let Some(target) = primary_public_v4(&addrs).or_else(|| addrs.first().copied())
+        && let Ok(srv_cfg) = tls::server_config(&hub.cert)
+    {
+        for _ in 0..AUX_HOST_SOCKETS {
+            let Ok(((sock, aux_punch, runtime), raw)) = bind_aux(target) else {
+                break;
+            };
+            let Ok(ep) = quinn::Endpoint::new_with_abstract_socket(
+                quinn::EndpointConfig::default(),
+                Some(srv_cfg.clone()),
+                sock,
+                runtime,
+            ) else {
+                continue;
+            };
+            let (_aux_rx, guard) = aux_punch.listen(token);
+            _aux_guards.push(guard);
+            aux_count += 1;
+            let tx = aux_tx.clone();
+            let expected_cert = answer.cert;
+            let ep_accept = ep.clone();
+            aux_tasks.spawn(async move {
+                while let Some(incoming) = ep_accept.accept().await {
+                    let tx = tx.clone();
+                    let ep_keep = ep_accept.clone();
+                    let Ok(raw_keep) = raw.try_clone() else {
+                        continue;
+                    };
+                    tokio::spawn(async move {
+                        if let Ok(connecting) = incoming.accept()
+                            && let Ok(conn) = connecting.await
+                            && tls::peer_fingerprint(&conn) == Some(expected_cert)
+                        {
+                            let _ = tx.send((conn, AuxKeep::new(ep_keep, raw_keep))).await;
+                        }
+                    });
+                }
+            });
+            aux_tasks.spawn(async move {
+                let mut tick = tokio::time::interval(AUX_PUNCH_EVERY);
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                for _ in 0..AUX_PUNCHES {
+                    tick.tick().await;
+                    aux_punch.send_ping(target, &token);
+                }
+            });
+        }
+        if aux_count > 0 {
+            debug!(
+                session_id = s.session_id,
+                round,
+                aux_sockets = aux_count,
+                spray_ports = spray_targets.len(),
+                "enhanced direct punching active (auxiliary sockets + port spray)"
+            );
+        }
+    }
+    drop(aux_tx);
+
     debug!(session_id = s.session_id, round, ?addrs, "punching with direct probes");
     // 往控制端的地址发 48 字节打洞探测包（打开本端 NAT 映射并触发对端回显 Pong），
     // 同时动态学习控制端发来探测包的真实来源地址（应对多层 NAT 改写端口）
     let punch = async {
         let mut sent = 0usize;
+        let mut spray_cursor = 0usize;
         let mut seen_ping = false;
         let mut seen_pong = false;
         let mut tick = tokio::time::interval(PUNCH_EVERY);
@@ -280,6 +370,16 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
                 _ = tick.tick(), if sent < PUNCHES => {
                     for a in &addrs {
                         hub.punch.send_ping(*a, &token);
+                    }
+                    if !spray_targets.is_empty() && spray_cursor < spray_targets.len() * 2 {
+                        for _ in 0..SPRAY_BATCH {
+                            let target = spray_targets[spray_cursor % spray_targets.len()];
+                            hub.punch.send_ping(target, &token);
+                            spray_cursor += 1;
+                            if spray_cursor >= spray_targets.len() * 2 {
+                                break;
+                            }
+                        }
                     }
                     sent += 1;
                 }
@@ -320,15 +420,22 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
         }
         std::future::pending::<()>().await
     };
-    tokio::time::timeout(CONNECT_TIMEOUT, async {
+    let wait_budget = if round == 1 {
+        ROUND_1_TIMEOUT
+    } else {
+        CONNECT_TIMEOUT
+    };
+    let res = tokio::time::timeout(wait_budget, async {
         tokio::select! {
             () = punch => None,
-            c = chosen(&mut arrived) => c,
+            c = chosen(&mut arrived, &mut aux_arrived) => c,
         }
     })
     .await
     .ok()
-    .flatten()
+    .flatten();
+    aux_tasks.abort_all();
+    res
 }
 
 /// 控制端连过来的直连里它用的那一条，和它在上面开的第一条流。
@@ -336,21 +443,30 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
 /// 它往本端的每个地址都发起连接，好几个地址通到这里时（同一台电脑的不同地址、局域网的 IPv4 和 IPv6……）会连上好几条。
 /// 它用它那边先连上的那条，马上在上面开控制通道，其余的关掉；这边要是也拿先连上的那条，两边的"先"不一定是同一条：
 /// 这边用着它已经关掉的那条，它用着这边不要的那条，直连通了却用不上。所以这边等的是第一条开了流的连接。
-/// 其余的连接随之丢掉（关掉）。`arrived` 没有连接要来了时返回 `None`
-async fn chosen(arrived: &mut mpsc::Receiver<Connection>) -> Option<(Connection, RecvStream)> {
+/// 其余的连接随之丢掉（关掉）。`arrived` 与 `aux_arrived` 都没有连接要来了时返回 `None`
+async fn chosen(
+    arrived: &mut mpsc::Receiver<Connection>,
+    aux_arrived: &mut mpsc::Receiver<(Connection, AuxKeep)>,
+) -> Option<(Connection, RecvStream, Option<AuxKeep>)> {
     let mut opened = JoinSet::new();
     loop {
         tokio::select! {
             Some(conn) = arrived.recv() => {
                 opened.spawn(async move {
                     let first = conn.accept_uni().await;
-                    (conn, first)
+                    (conn, first, None)
+                });
+            }
+            Some((conn, keep)) = aux_arrived.recv() => {
+                opened.spawn(async move {
+                    let first = conn.accept_uni().await;
+                    (conn, first, Some(keep))
                 });
             }
             // 只匹配 `Some(_)`：没被选中、被关掉的连接不能让这个分支在这一轮 select 里停用（见 lanes 的 Router::run）
             Some(r) = opened.join_next() => {
-                if let Ok((conn, Ok(first))) = r {
-                    return Some((conn, first));
+                if let Ok((conn, Ok(first), keep)) = r {
+                    return Some((conn, first, keep));
                 }
             }
             else => return None,
@@ -360,7 +476,12 @@ async fn chosen(arrived: &mut mpsc::Receiver<Connection>) -> Option<(Connection,
 
 /// 直连通着的时候：两条路上探测，按 [`Selector`] 换路，直到直连断了。`first`：控制端在它上面开的第一条流。
 /// 本端的通道开不了（直连没用上）时返回 false
-async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
+async fn serve(
+    s: &mut Session,
+    conn: Connection,
+    first: RecvStream,
+    _aux: Option<AuxKeep>,
+) -> bool {
     let mut tasks = JoinSet::new();
     tasks.spawn(accept_direct(
         conn.clone(),
@@ -475,11 +596,13 @@ mod tests {
             lane.write_all(b"lane").await.unwrap();
             lane
         };
+        let (_aux_tx, mut aux_rx) = mpsc::channel(1);
+        drop(_aux_tx);
         let (got, _lane) = tokio::join!(
-            tokio::time::timeout(Duration::from_secs(5), chosen(&mut arrived)),
+            tokio::time::timeout(Duration::from_secs(5), chosen(&mut arrived, &mut aux_rx)),
             controller
         );
-        let (conn, mut stream) = got.unwrap().unwrap();
+        let (conn, mut stream, _aux) = got.unwrap().unwrap();
         assert_eq!(conn.stable_id(), want);
         let mut b = [0u8; 4];
         stream.read_exact(&mut b).await.unwrap();
@@ -490,7 +613,82 @@ mod tests {
     #[tokio::test]
     async fn no_connection_no_choice() {
         let (tx, mut arrived) = mpsc::channel::<Connection>(1);
+        let (aux_tx, mut aux_rx) = mpsc::channel(1);
         drop(tx);
-        assert!(chosen(&mut arrived).await.is_none());
+        drop(aux_tx);
+        assert!(chosen(&mut arrived, &mut aux_rx).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn host_accepts_via_auxiliary_socket_on_round_2() {
+        use std::net::Ipv4Addr;
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let ((c_sock, c_punch, c_rt), _) = bind_aux(loopback).unwrap();
+        let ctrl_ep = quinn::Endpoint::new_with_abstract_socket(
+            quinn::EndpointConfig::default(),
+            None,
+            c_sock,
+            c_rt,
+        )
+        .unwrap();
+        let ctrl_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, ctrl_ep.local_addr().unwrap().port()));
+        let ctrl_cert = Cert::generate().unwrap();
+        let host_cert = Cert::generate().unwrap();
+        let round = 2;
+        let token = probe_token(&host_cert.fingerprint, &ctrl_cert.fingerprint, round);
+
+        let (mut c_probes, _c_guard) = c_punch.listen(token);
+        let ((h_sock, h_punch, h_rt), raw) = bind_aux(loopback).unwrap();
+        let host_aux_ep = quinn::Endpoint::new_with_abstract_socket(
+            quinn::EndpointConfig::default(),
+            Some(tls::server_config(&host_cert).unwrap()),
+            h_sock,
+            h_rt,
+        )
+        .unwrap();
+        let (_h_rx, _h_guard) = h_punch.listen(token);
+
+        let (aux_tx, mut aux_rx) = mpsc::channel(1);
+        let (dead_tx, mut dead_arrived) = mpsc::channel(1);
+        let ep_keep = host_aux_ep.clone();
+        tokio::spawn(async move {
+            let incoming = host_aux_ep.accept().await.unwrap();
+            let conn = incoming.await.unwrap();
+            let _ = aux_tx.send((conn, AuxKeep::new(ep_keep, raw))).await;
+        });
+
+        // 模拟被控端第 2 轮的辅助端口主动打向控制端；控制端收到后向该辅助端口发起 QUIC 并打开控制流
+        let mut ping_tick = tokio::time::interval(Duration::from_millis(50));
+        let ev = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                tokio::select! {
+                    _ = ping_tick.tick() => h_punch.send_ping(ctrl_addr, &token),
+                    ev = c_probes.recv() => break ev,
+                }
+            }
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let cfg = tls::client_config(&ctrl_cert, host_cert.fingerprint).unwrap();
+        let c_conn = ctrl_ep
+            .connect_with(cfg, ev.from, tls::SERVER_NAME)
+            .unwrap()
+            .await
+            .unwrap();
+        let mut lane = c_conn.open_uni().await.unwrap();
+        lane.write_all(b"ok").await.unwrap();
+
+        let (h_conn, mut stream, aux_keep) =
+            tokio::time::timeout(Duration::from_secs(2), chosen(&mut dead_arrived, &mut aux_rx))
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(aux_keep.is_some());
+        let mut buf = [0u8; 2];
+        stream.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"ok");
+        drop(dead_tx);
+        drop(h_conn);
     }
 }

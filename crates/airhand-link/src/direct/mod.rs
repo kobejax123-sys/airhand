@@ -33,7 +33,7 @@ pub use crate::lanes::Via;
 pub use crate::paths::Paths;
 pub use host::{DirectHub, HostLink};
 pub use socket::Punch;
-pub(crate) use socket::{ProbeEvent, ProbeKind, bind, probe_token};
+pub(crate) use socket::{AuxKeep, ProbeEvent, ProbeKind, bind, bind_aux, probe_token};
 
 /// 问路由用的公网地址（[`route_ip`]：UDP 的 connect 不发包，哪个公网地址都行）
 const PUBLIC_V4: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53);
@@ -68,6 +68,66 @@ pub(crate) async fn candidates(
     out.truncate(MAX_DIRECT_ADDRS);
     interfaces::add(&mut out, local, round).await;
     out
+}
+
+/// 候选列表里第一个非私网、非链路本地的 IPv4 地址（通常是中转观察到的对端公网地址）
+pub(crate) fn primary_public_v4(addrs: &[SocketAddr]) -> Option<SocketAddr> {
+    addrs.iter().copied().find(|a| match a.ip() {
+        IpAddr::V4(v4) => {
+            !v4.is_private()
+                && !v4.is_loopback()
+                && !v4.is_link_local()
+                && usable_ip(IpAddr::V4(v4))
+        }
+        IpAddr::V6(_) => false,
+    })
+}
+
+/// 第 2 轮起针对对称 NAT / 端口漂移的探测端口列表：先扫 `base` 邻近 `±16`，再撒向 `±4096` 与全端口段。
+pub(crate) fn spray_ports(base: u16, round: u32, count: usize) -> Vec<u16> {
+    let mut ports = Vec::with_capacity(count);
+    let push = |ports: &mut Vec<u16>, p: u16| {
+        if p >= 1024 && p != base && !ports.contains(&p) && ports.len() < count {
+            ports.push(p);
+        }
+    };
+
+    for d in 1u16..=16 {
+        if let Some(p) = base.checked_add(d) {
+            push(&mut ports, p);
+        }
+        if let Some(p) = base.checked_sub(d) {
+            push(&mut ports, p);
+        }
+    }
+
+    let mut state = ((u64::from(base) << 32) | u64::from(round)) ^ 0x9E37_79B9_7F4A_7C15;
+    let mut next_u32 = || -> u32 {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ (z >> 31)) as u32
+    };
+
+    let band_target = (count * 5 / 8).max(ports.len());
+    let mut guard = 0;
+    while ports.len() < band_target && guard < count * 8 {
+        guard += 1;
+        let offset = (next_u32() % 8192) as i32 - 4096;
+        let cand = i32::from(base) + offset;
+        if (1024..=65535).contains(&cand) {
+            push(&mut ports, cand as u16);
+        }
+    }
+
+    while ports.len() < count && guard < count * 16 {
+        guard += 1;
+        let p = 1024 + (next_u32() % (65535 - 1024 + 1)) as u16;
+        push(&mut ports, p);
+    }
+
+    ports
 }
 
 /// 往 `to` 去时本机用哪个地址：UDP 的 connect 不发包，只是选好路由。没有路由、只有链路本地地址时为 `None`
@@ -123,5 +183,31 @@ mod tests {
         assert_eq!(canonical(mapped), "203.0.113.9:5000".parse().unwrap());
         let v6: SocketAddr = "[2001:db8::1]:5000".parse().unwrap();
         assert_eq!(canonical(v6), v6);
+    }
+
+    #[test]
+    fn primary_public_v4_skips_private_and_link_local() {
+        let addrs: Vec<SocketAddr> = vec![
+            "192.168.1.2:5000".parse().unwrap(),
+            "169.254.1.2:5000".parse().unwrap(),
+            "[2001:db8::1]:5000".parse().unwrap(),
+            "183.253.42.80:29355".parse().unwrap(),
+        ];
+        assert_eq!(
+            primary_public_v4(&addrs),
+            Some("183.253.42.80:29355".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn spray_ports_prioritizes_nearby_and_rotates_by_round() {
+        let r2 = spray_ports(29355, 2, 128);
+        let r3 = spray_ports(29355, 3, 128);
+        assert_eq!(r2.len(), 128);
+        assert!(r2.contains(&29356));
+        assert!(r2.contains(&29354));
+        assert!(!r2.contains(&29355));
+        assert!(r2.iter().all(|&p| p >= 1024));
+        assert_ne!(r2[40..], r3[40..]);
     }
 }
