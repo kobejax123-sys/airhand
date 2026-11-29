@@ -39,10 +39,15 @@ pub struct AppStatus {
     /// 或者还没查到时为 `None`
     #[cfg(target_os = "macos")]
     pub(crate) login_item: Option<crate::login_item::State>,
+    /// 是否把运行日志写入本地文件（总开关，托盘菜单和控制台共用）
+    pub logging: bool,
+    /// 运行日志等级（精简 / 标准 / 详细，托盘菜单和控制台共用）
+    pub log_level: crate::config::LogLevel,
 }
 
 impl Default for AppStatus {
     fn default() -> Self {
+        let s = crate::config::settings();
         Self {
             mode: Mode::Host,
             host: HostStatus::default(),
@@ -52,6 +57,8 @@ impl Default for AppStatus {
             user_autostart: None,
             #[cfg(target_os = "macos")]
             login_item: None,
+            logging: s.logging,
+            log_level: s.log_level,
         }
     }
 }

@@ -135,6 +135,8 @@ export type RemoteNotice =
   /** 对方电脑（Windows）被标记成了 Windows To Go，系统不给用硬件编码器，画面只能软件编码 */
   | { kind: "windowsToGo" };
 
+export type LogLevel = "warn" | "info" | "debug";
+
 export interface AppInfo {
   version: string;
   /** 中转服务器地址 */
@@ -145,6 +147,10 @@ export interface AppInfo {
   lang: Lang;
   /** 配置文件（也保存着"我的设备"）的路径；网页版没有 */
   configPath?: string | null;
+  /** 是否把运行日志写入本地文件（总开关，仅桌面版） */
+  logging?: boolean;
+  /** 运行日志等级（仅桌面版） */
+  logLevel?: LogLevel;
 }
 
 /** 中转服务器的设置（桌面版，与 Rust 的 config::ServerConfig 对应） */
@@ -426,8 +432,18 @@ export interface Backend {
   setTheme(theme: Theme): Promise<void>;
   /** 保存控制台画面增强档位（桌面版写进 config.toml） */
   setEnhance(enhance: EnhanceLevel): Promise<void>;
+  /** 切换是否把运行日志写入本地文件（仅桌面版） */
+  setLogging(on: boolean): Promise<void>;
+  /** 切换运行日志等级（仅桌面版，热生效） */
+  setLogLevel(level: LogLevel): Promise<void>;
+  /** 清空本地运行日志文件（仅桌面版） */
+  clearLogs(): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
+  /** 日志开关被切换（包括在托盘菜单里切换） */
+  onLoggingChanged(cb: (on: boolean) => void): () => void;
+  /** 日志等级被切换（包括在托盘菜单里切换） */
+  onLogLevelChanged(cb: (level: LogLevel) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */
   setWindowFullscreen(on: boolean): Promise<void>;
   /** 窗口退出了全屏（例如按了系统快捷键） */

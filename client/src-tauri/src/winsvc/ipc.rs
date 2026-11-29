@@ -67,6 +67,10 @@ pub struct AgentStatus {
     /// 托盘这边再换（见 [`ToAgent::SetServer`]）
     #[serde(default)]
     pub server: Option<crate::config::ServerChoice>,
+    #[serde(default)]
+    pub logging: Option<bool>,
+    #[serde(default)]
+    pub log_level: Option<crate::config::LogLevel>,
 }
 
 /// 托盘 → 被控端
@@ -113,6 +117,16 @@ pub enum ToAgent {
         server: String,
         fingerprint: String,
     },
+    /// 控制台 / 托盘菜单里的"保存运行日志"总开关：写进 config.toml，并立即切换本进程文件日志
+    SetLogging {
+        on: bool,
+    },
+    /// 控制台 / 托盘菜单里的"日志等级"：写进 config.toml，并立即热切换本进程过滤等级
+    SetLogLevel {
+        level: crate::config::LogLevel,
+    },
+    /// 清空本进程自己的日志文件（host.log 与 host.log.1）
+    ClearLogs,
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Result<()> {
@@ -232,12 +246,17 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
     let mut link_rx = crate::config::watch_link();
     let mut last: Option<AgentStatus> = None;
     loop {
-        let status = AgentStatus {
-            host: hub_rx.borrow_and_update().host.clone(),
-            autostart: *auto_rx.borrow_and_update(),
-            server: Some(crate::config::ServerChoice::of(
-                &link_rx.borrow_and_update(),
-            )),
+        let status = {
+            let snap = hub_rx.borrow_and_update();
+            AgentStatus {
+                host: snap.host.clone(),
+                autostart: *auto_rx.borrow_and_update(),
+                server: Some(crate::config::ServerChoice::of(
+                    &link_rx.borrow_and_update(),
+                )),
+                logging: Some(snap.logging),
+                log_level: Some(snap.log_level),
+            }
         };
         if last.as_ref() != Some(&status) {
             send_line(&mut w, &status).await?;
@@ -331,6 +350,29 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 Err(e) => warn!("can't change the relay server: {e}"),
             }
         }
+        ToAgent::SetLogging { on } => {
+            crate::logging::set_enabled(on);
+            hub.send_modify(|s| s.logging = on);
+            let r = tokio::task::spawn_blocking(move || crate::config::save_logging(on)).await;
+            match r {
+                Ok(Ok(())) => info!(on, "file logging setting saved"),
+                Ok(Err(e)) => warn!("can't save the logging setting: {e:#}"),
+                Err(e) => warn!("can't save the logging setting: {e}"),
+            }
+        }
+        ToAgent::SetLogLevel { level } => {
+            crate::logging::set_level(level);
+            hub.send_modify(|s| s.log_level = level);
+            let r = tokio::task::spawn_blocking(move || crate::config::save_log_level(level)).await;
+            match r {
+                Ok(Ok(())) => info!(?level, "log level saved"),
+                Ok(Err(e)) => warn!("can't save the log level: {e:#}"),
+                Err(e) => warn!("can't save the log level: {e}"),
+            }
+        }
+        ToAgent::ClearLogs => {
+            let _ = tokio::task::spawn_blocking(crate::logging::clear_own).await;
+        }
         ToAgent::SetAutostart { on } => {
             let r = tokio::task::spawn_blocking(move || {
                 super::choose_autostart(on)?;
@@ -393,14 +435,22 @@ struct PendingPrefs {
     lang: Option<ToAgent>,
     theme: Option<ToAgent>,
     enhance: Option<ToAgent>,
+    logging: Option<ToAgent>,
+    log_level: Option<ToAgent>,
 }
 
 impl PendingPrefs {
     fn take_all(&mut self) -> Vec<ToAgent> {
-        [self.lang.take(), self.theme.take(), self.enhance.take()]
-            .into_iter()
-            .flatten()
-            .collect()
+        [
+            self.lang.take(),
+            self.theme.take(),
+            self.enhance.take(),
+            self.logging.take(),
+            self.log_level.take(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 }
 
@@ -440,6 +490,8 @@ async fn run(
                 ToAgent::SetLanguage { .. } => pending.lang = Some(msg),
                 ToAgent::SetTheme { .. } => pending.theme = Some(msg),
                 ToAgent::SetEnhance { .. } => pending.enhance = Some(msg),
+                ToAgent::SetLogging { .. } => pending.logging = Some(msg),
+                ToAgent::SetLogLevel { .. } => pending.log_level = Some(msg),
                 _ => {}
             }
         }
@@ -531,6 +583,14 @@ async fn talk(
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();
+    let mut pending_logging = pending.iter().rev().find_map(|m| match m {
+        ToAgent::SetLogging { on } => Some(*on),
+        _ => None,
+    });
+    let mut pending_level = pending.iter().rev().find_map(|m| match m {
+        ToAgent::SetLogLevel { level } => Some(*level),
+        _ => None,
+    });
     for msg in pending {
         send_line(&mut w, &msg).await?;
     }
@@ -544,8 +604,32 @@ async fn talk(
                 if let Some(server) = &st.server {
                     crate::config::apply_server(server);
                 }
+                if let Some(want) = pending_logging {
+                    if st.logging == Some(want) {
+                        pending_logging = None;
+                    }
+                } else if let Some(on) = st.logging {
+                    crate::logging::set_enabled(on);
+                }
+                if let Some(want) = pending_level {
+                    if st.log_level == Some(want) {
+                        pending_level = None;
+                    }
+                } else if let Some(level) = st.log_level {
+                    crate::logging::set_level(level);
+                }
                 hub.send_modify(|s| {
                     s.host = st.host;
+                    if pending_logging.is_none()
+                        && let Some(on) = st.logging
+                    {
+                        s.logging = on;
+                    }
+                    if pending_level.is_none()
+                        && let Some(level) = st.log_level
+                    {
+                        s.log_level = level;
+                    }
                     s.service = Some(ServiceStatus {
                         connected: true,
                         running: true,

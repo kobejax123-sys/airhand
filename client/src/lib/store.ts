@@ -2,7 +2,7 @@
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import { api, type AppInfo, type Codec, type Problem, type QualitySettings, type SavedDevice, type ServerState } from "./api";
+import { api, type AppInfo, type Codec, type LogLevel, type Problem, type QualitySettings, type SavedDevice, type ServerState } from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_KEY, type EnhanceLevel, initialEnhance } from "./enhance";
 import { syncPopoutThemes } from "./popout";
@@ -193,6 +193,12 @@ export const store = {
     for (const s of state.sessions) s.hostOnline(code);
   },
   setApp: (app: AppInfo) => set({ app }),
+  setAppLogging: (logging: boolean) => {
+    if (state.app) set({ app: { ...state.app, logging } });
+  },
+  setAppLogLevel: (logLevel: LogLevel) => {
+    if (state.app) set({ app: { ...state.app, logLevel } });
+  },
   setDecoders: (decoders: Codec[]) => set({ decoders }),
   setView: (view: View) => {
     if (view === "new" && !state.draft) return store.newTab();

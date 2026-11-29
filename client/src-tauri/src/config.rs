@@ -161,6 +161,52 @@ impl Enhance {
     }
 }
 
+/// 运行日志等级（`log_level`）：精简（`warn`）/ 标准（`info`，默认）/ 详细（`debug`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[repr(u8)]
+pub enum LogLevel {
+    Warn = 1,
+    #[default]
+    Info = 2,
+    Debug = 3,
+}
+
+impl LogLevel {
+    pub fn code(self) -> &'static str {
+        match self {
+            LogLevel::Warn => "warn",
+            LogLevel::Info => "info",
+            LogLevel::Debug => "debug",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code.trim() {
+            "warn" => Some(LogLevel::Warn),
+            "info" => Some(LogLevel::Info),
+            "debug" => Some(LogLevel::Debug),
+            _ => None,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => LogLevel::Warn,
+            3 => LogLevel::Debug,
+            _ => LogLevel::Info,
+        }
+    }
+
+    pub fn filter_spec(self) -> &'static str {
+        match self {
+            LogLevel::Warn => "warn",
+            LogLevel::Info => "info,quinn=warn,quinn_proto=warn",
+            LogLevel::Debug => "debug,quinn=warn,quinn_proto=warn",
+        }
+    }
+}
+
 /// 进程启动时读到的配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -190,6 +236,11 @@ pub struct Settings {
     /// （[`save_pause_awdl`]，马上生效，不用重新启动）
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub pause_awdl: bool,
+    /// 是否把运行日志写入本地文件（`logging`，见 [`crate::logging`]）。模板里没有它：默认开启，在界面里切换时写入
+    /// （[`save_logging`]，马上生效，不用重新启动）
+    pub logging: bool,
+    /// 运行日志等级（`log_level`，见 [`crate::logging`]）。模板里没有它：默认 `info`，切换后热生效
+    pub log_level: LogLevel,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
 }
@@ -207,6 +258,8 @@ impl Default for Settings {
             lock_on_end: true,
             prevent_sleep: false,
             pause_awdl: false,
+            logging: true,
+            log_level: LogLevel::Info,
             saved_code: None,
         }
     }
@@ -325,6 +378,16 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("pause_awdl").and_then(|v| v.as_bool()) {
         s.pause_awdl = v;
+    }
+    if let Some(v) = doc.get("logging").and_then(|v| v.as_bool()) {
+        s.logging = v;
+    }
+    if let Some(v) = doc.get("log_level").and_then(|v| v.as_str()) {
+        if let Some(level) = LogLevel::from_code(v) {
+            s.log_level = level;
+        } else {
+            warn!("config.toml: unknown log_level {v:?}, using default info");
+        }
     }
     if let Some(v) = doc.get("language").and_then(|v| v.as_str()) {
         s.language = Lang::from_code(v);
@@ -822,6 +885,16 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("pause_awdl").and_then(Item::as_bool) {
         put_pause_awdl(&mut doc, on);
     }
+    if let Some(on) = old.get("logging").and_then(Item::as_bool) {
+        put_logging(&mut doc, on);
+    }
+    if let Some(level) = old
+        .get("log_level")
+        .and_then(Item::as_str)
+        .and_then(LogLevel::from_code)
+    {
+        put_log_level(&mut doc, level);
+    }
     if let (Some(from), Some(to)) = (
         old.get("code").and_then(Item::as_table_like),
         doc.get_mut("code").and_then(Item::as_table_like_mut),
@@ -1102,6 +1175,60 @@ pub fn save_lock_on_end(on: bool) -> Result<()> {
         put_lock_on_end(doc, on);
         Ok(())
     })
+}
+
+/// 从磁盘重新读取当前的日志总开关与等级（供 Windows 服务进程在 `config.toml` 变化时热同步）
+#[cfg(windows)]
+pub fn read_log_state() -> Option<(bool, LogLevel)> {
+    let text = read_text()?;
+    parse(&text).ok().map(|s| (s.logging, s.log_level))
+}
+
+/// 保存"保存运行日志"总开关（托盘菜单或控制台设置里切换的）
+pub fn save_logging(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_logging(doc, on);
+        Ok(())
+    })
+}
+
+/// 写入 `logging`（模板里没有：默认保存。加上时带一段说明）
+fn put_logging(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "logging", toml_edit::value(on), logging_note);
+}
+
+/// `logging` 前面的说明
+fn logging_note() -> String {
+    tr!(
+        "# 是否把运行日志写入本地文件（单文件上限 5 MiB，自动保留 1 份备份）。在控制台设置或托盘菜单\"保存运行日志\"里切换时记下\n",
+        "# Write runtime logs to local files (rotates at 5 MiB, keeps 1 backup). Saved when you toggle \"Save log files\" in settings or the tray menu\n"
+    )
+}
+
+/// 保存日志等级（控制台设置或托盘菜单里切换的）
+pub fn save_log_level(level: LogLevel) -> Result<()> {
+    edit(|doc| {
+        put_log_level(doc, level);
+        Ok(())
+    })
+}
+
+/// 写入 `log_level`（模板里没有：默认 info。加上时带一段说明）
+fn put_log_level(doc: &mut DocumentMut, level: LogLevel) {
+    put_setting(
+        doc,
+        "log_level",
+        toml_edit::value(level.code()),
+        log_level_note,
+    );
+}
+
+/// `log_level` 前面的说明
+fn log_level_note() -> String {
+    tr!(
+        "# 运行日志等级：warn（精简）/ info（标准）/ debug（详细排障）。在控制台设置或托盘菜单\"日志等级\"里切换时记下\n",
+        "# Runtime log level: warn / info / debug. Saved when you switch \"Log level\" in settings or the tray menu\n"
+    )
 }
 
 /// 写入 `lock_on_end`（模板里没有：默认锁屏。加上时带一段说明）
@@ -1803,6 +1930,62 @@ mod tests {
         put_lock_on_end(&mut doc, false);
         let again = regenerate(Some(&doc.to_string())).unwrap().to_string();
         assert!(!parse(&again).unwrap().lock_on_end);
+    }
+
+    /// 默认开启写日志（模板里没有这一项）；关闭或打开时记下，带一段说明，之后只改值；
+    /// 文件被删掉重新生成时接着用
+    #[test]
+    fn logging_is_saved() {
+        let tpl = template();
+        assert!(!tpl.contains("logging"));
+        assert!(parse(&tpl).unwrap().logging);
+
+        let mut doc: DocumentMut = tpl.parse().unwrap();
+        put_logging(&mut doc, false);
+        let text = doc.to_string();
+        let note = logging_note();
+        let note = note.lines().next().unwrap();
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("missing {s:?}"));
+        assert!(at(note) < at("logging = false"));
+        assert!(at("logging = false") < at("[code]"));
+        assert!(!parse(&text).unwrap().logging);
+
+        put_logging(&mut doc, true);
+        let text = doc.to_string();
+        assert_eq!(text.matches(note).count(), 1);
+        assert_eq!(text.matches("logging = ").count(), 1);
+        assert!(parse(&text).unwrap().logging);
+
+        put_logging(&mut doc, false);
+        let again = regenerate(Some(&doc.to_string())).unwrap().to_string();
+        assert!(!parse(&again).unwrap().logging);
+    }
+
+    /// 日志等级默认 info（模板里没有这一项）；改选后带说明写入，重建配置时保留
+    #[test]
+    fn log_level_is_saved() {
+        let tpl = template();
+        assert!(!tpl.contains("log_level"));
+        assert_eq!(parse(&tpl).unwrap().log_level, LogLevel::Info);
+
+        let mut doc: DocumentMut = tpl.parse().unwrap();
+        put_log_level(&mut doc, LogLevel::Debug);
+        let text = doc.to_string();
+        let note = log_level_note();
+        let note = note.lines().next().unwrap();
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("missing {s:?}"));
+        assert!(at(note) < at("log_level = \"debug\""));
+        assert!(at("log_level = \"debug\"") < at("[code]"));
+        assert_eq!(parse(&text).unwrap().log_level, LogLevel::Debug);
+
+        put_log_level(&mut doc, LogLevel::Warn);
+        let text = doc.to_string();
+        assert_eq!(text.matches(note).count(), 1);
+        assert_eq!(text.matches("log_level = ").count(), 1);
+        assert_eq!(parse(&text).unwrap().log_level, LogLevel::Warn);
+
+        let again = regenerate(Some(&text)).unwrap().to_string();
+        assert_eq!(parse(&again).unwrap().log_level, LogLevel::Warn);
     }
 
     /// 不自动睡眠默认关（模板里没有这一项）；在菜单里打开时记下，带一段说明，之后只改值；

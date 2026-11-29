@@ -6,7 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { Backend, PopoutFrames, SavedDevice, ServerConfig, ServerSettings, WindowFrame } from "../api";
+import type { Backend, LogLevel, PopoutFrames, SavedDevice, ServerConfig, ServerSettings, WindowFrame } from "../api";
 import { ConsoleLink } from "../console";
 import type { EnhanceLevel } from "../enhance";
 import type { Lang } from "../i18n";
@@ -89,8 +89,28 @@ class DesktopConsole extends ConsoleLink implements Backend {
     return invoke<void>("set_enhance", { enhance });
   }
 
+  setLogging(on: boolean) {
+    return invoke<void>("set_logging", { on });
+  }
+
+  setLogLevel(level: LogLevel) {
+    return invoke<void>("set_log_level", { level });
+  }
+
+  clearLogs() {
+    return invoke<void>("clear_logs");
+  }
+
   onLangChanged(cb: (lang: Lang) => void) {
     return unlistenLater(listen<Lang>("lang-changed", (e) => cb(e.payload)));
+  }
+
+  onLoggingChanged(cb: (on: boolean) => void) {
+    return unlistenLater(listen<boolean>("logging-changed", (e) => cb(e.payload)));
+  }
+
+  onLogLevelChanged(cb: (level: LogLevel) => void) {
+    return unlistenLater(listen<LogLevel>("log-level-changed", (e) => cb(e.payload)));
   }
 
   // 不直接用 setFullscreen：无边框窗口全屏时还要停用拖动边缘改大小（见 src-tauri/src/fullscreen.rs）

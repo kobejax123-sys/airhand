@@ -54,6 +54,8 @@ function Console() {
 
   useEffect(() => {
     const unLang = api.onLangChanged(setLang);
+    const unLogging = api.onLoggingChanged(store.setAppLogging);
+    const unLogLevel = api.onLogLevelChanged(store.setAppLogLevel);
     void api.appInfo().then((info) => {
       store.setApp(info);
       setLang(info.lang);
@@ -96,6 +98,8 @@ function Console() {
       unStatus();
       unOnline();
       unLang();
+      unLogging();
+      unLogLevel();
       unClose?.();
       unWinFs();
       window.removeEventListener("keydown", onKey);

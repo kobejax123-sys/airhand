@@ -5,7 +5,7 @@
 //
 // 以前主菜单在最左边的 Logo 上：macOS 上和系统的红绿灯按钮挤在一起，点服务器状态也会在最左边弹出菜单。
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
-import { api, toProblem, type Problem, type ServerConfig } from "../lib/api";
+import { api, toProblem, type LogLevel, type Problem, type ServerConfig } from "../lib/api";
 import { focusActive, requestToHost } from "../lib/actions";
 import { setLang, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText } from "../lib/messages";
@@ -79,6 +79,32 @@ function AppMenu({ onClose }: { onClose: () => void }) {
           <span className="am-label">{t("menu.theme")}</span>
           <ThemeSwitch />
         </div>
+        {!web && (
+          <>
+            <div className="am-row" title={t("menu.loggingHint")}>
+              <span className="am-label">{t("menu.logging")}</span>
+              <input
+                type="checkbox"
+                className="switch"
+                aria-label={t("menu.logging")}
+                checked={app?.logging ?? true}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  store.setAppLogging(on);
+                  void api.setLogging(on);
+                }}
+              />
+            </div>
+            <div className="am-row" title={t("menu.logLevelHint")}>
+              <span className="am-label">{t("menu.logLevel")}</span>
+              <LogLevelSwitch />
+            </div>
+            <div className="am-row" title={t("menu.clearLogsHint")}>
+              <span className="am-label">{t("menu.clearLogs")}</span>
+              <ClearLogsButton />
+            </div>
+          </>
+        )}
         {/* 设置、本机的控制码、我的设备都在这个文件里 */}
         {app?.configPath && (
           <div className="am-row am-stack" title={t("menu.configHint")}>
@@ -220,6 +246,47 @@ export function ThemeSwitch() {
         </button>
       ))}
     </div>
+  );
+}
+
+const LOG_LEVELS: readonly LogLevel[] = ["warn", "info", "debug"];
+
+/** 日志等级（精简 / 标准 / 详细）：立即热生效并同步到配置文件与托盘 */
+function LogLevelSwitch() {
+  const t = useT();
+  const level = useStore((s) => s.app?.logLevel ?? "info");
+  const choose = (next: LogLevel) => {
+    store.setAppLogLevel(next);
+    void api.setLogLevel(next);
+  };
+  return (
+    <div className="segmented theme-switch" role="group" aria-label={t("menu.logLevel")} title={t("menu.logLevelHint")}>
+      {LOG_LEVELS.map((id) => (
+        <button key={id} className={level === id ? "active" : ""} aria-pressed={level === id} onClick={() => choose(id)}>
+          {t(`logLevel.${id}`)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** 清空本地运行日志按钮 */
+function ClearLogsButton() {
+  const t = useT();
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    if (!done) return;
+    const timer = window.setTimeout(() => setDone(false), 1500);
+    return () => clearTimeout(timer);
+  }, [done]);
+  return (
+    <button
+      className={`chip-btn ${done ? "done" : ""}`}
+      onClick={() => void api.clearLogs().then(() => setDone(true), () => {})}
+    >
+      {done && <IconCheck size={12} />}
+      {done ? t("menu.clearedLogs") : t("menu.clearLogsAction")}
+    </button>
   );
 }
 

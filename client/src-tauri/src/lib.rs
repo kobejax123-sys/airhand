@@ -30,6 +30,7 @@ mod fullscreen;
 pub mod host;
 #[cfg(target_os = "macos")]
 mod login_item;
+mod logging;
 mod popout;
 mod single_instance;
 pub mod status;
@@ -365,6 +366,8 @@ enum PrefChange {
     Lang(Lang),
     Theme(config::Theme),
     Enhance(config::Enhance),
+    Logging(bool),
+    LogLevel(config::LogLevel),
 }
 
 /// 把界面偏好写进 config.toml。Windows 安装版：配置文件由服务里的被控端维护，经命名管道交给它写。
@@ -376,6 +379,8 @@ fn save_pref(state: &AppState, pref: PrefChange) {
                 PrefChange::Lang(lang) => winsvc::ipc::ToAgent::SetLanguage { lang },
                 PrefChange::Theme(theme) => winsvc::ipc::ToAgent::SetTheme { theme },
                 PrefChange::Enhance(enhance) => winsvc::ipc::ToAgent::SetEnhance { enhance },
+                PrefChange::Logging(on) => winsvc::ipc::ToAgent::SetLogging { on },
+                PrefChange::LogLevel(level) => winsvc::ipc::ToAgent::SetLogLevel { level },
             });
         }
         return;
@@ -387,11 +392,46 @@ fn save_pref(state: &AppState, pref: PrefChange) {
             PrefChange::Lang(lang) => ("the UI language", config::save_language(lang)),
             PrefChange::Theme(theme) => ("the UI theme", config::save_theme(theme)),
             PrefChange::Enhance(enhance) => ("image enhance", config::save_enhance(enhance)),
+            PrefChange::Logging(on) => ("file logging", config::save_logging(on)),
+            PrefChange::LogLevel(level) => ("the log level", config::save_log_level(level)),
         };
         if let Err(e) = res {
             warn!("can't save {what}: {e:#}");
         }
     });
+}
+
+/// 切换"保存运行日志"总开关（托盘菜单或控制台设置）：立即在本进程生效并同步保存到配置文件
+fn set_logging_pref(app: &AppHandle, on: bool) {
+    let state = app.state::<AppState>();
+    logging::set_enabled(on);
+    save_pref(&state, PrefChange::Logging(on));
+    state.hub.send_modify(|s| s.logging = on);
+}
+
+/// 切换日志等级（托盘菜单或控制台设置）：立即热切换过滤等级并同步保存到配置文件
+fn set_log_level_pref(app: &AppHandle, level: config::LogLevel) {
+    let state = app.state::<AppState>();
+    logging::set_level(level);
+    save_pref(&state, PrefChange::LogLevel(level));
+    state.hub.send_modify(|s| s.log_level = level);
+}
+
+/// 清空本地运行日志文件（含服务与被控端进程持有的日志）
+fn clear_all_logs(state: &AppState) -> bool {
+    #[cfg(windows)]
+    if state.service_mode {
+        let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
+        if connected
+            && let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host
+        {
+            link.send(winsvc::ipc::ToAgent::ClearLogs);
+            return true;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = state;
+    false
 }
 
 /// 切换界面语言（托盘菜单或控制台），记进配置文件：选过一次之后不再跟随系统语言。
@@ -434,6 +474,17 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         "to_host" => set_mode(app, Mode::Host),
         "lang_zh" => set_lang(app, Lang::Zh),
         "lang_en" => set_lang(app, Lang::En),
+        "logging" => {
+            let on = !app.state::<AppState>().hub.borrow().logging;
+            set_logging_pref(app, on);
+        }
+        "log_warn" => set_log_level_pref(app, config::LogLevel::Warn),
+        "log_info" => set_log_level_pref(app, config::LogLevel::Info),
+        "log_debug" => set_log_level_pref(app, config::LogLevel::Debug),
+        "clear_logs" => {
+            let agent_connected = clear_all_logs(&app.state::<AppState>());
+            std::thread::spawn(move || logging::clear_all(agent_connected));
+        }
         "kick_all" | "new_code" => {
             let cmd = if id == "kick_all" {
                 HostCmd::KickAll
@@ -612,6 +663,10 @@ struct AppInfo {
     lang: Lang,
     /// 配置文件（也保存着我的设备）的路径，控制台的菜单里显示
     config_path: Option<String>,
+    /// 是否把运行日志写入本地文件（总开关）
+    logging: bool,
+    /// 运行日志等级
+    log_level: config::LogLevel,
 }
 
 fn app_info() -> AppInfo {
@@ -622,6 +677,8 @@ fn app_info() -> AppInfo {
         hostname: sysinfo::host_identity().0,
         lang: i18n::current(),
         config_path: config::path().map(|p| p.display().to_string()),
+        logging: logging::enabled(),
+        log_level: logging::level(),
     }
 }
 
@@ -745,6 +802,27 @@ fn set_enhance(state: tauri::State<'_, AppState>, enhance: config::Enhance) {
     save_pref(&state, PrefChange::Enhance(enhance));
 }
 
+/// 控制台切换"保存运行日志"总开关
+#[tauri::command]
+fn set_logging(app: AppHandle, on: bool) {
+    set_logging_pref(&app, on);
+}
+
+/// 控制台切换运行日志等级
+#[tauri::command]
+fn set_log_level(app: AppHandle, level: config::LogLevel) {
+    set_log_level_pref(&app, level);
+}
+
+/// 控制台清空本地运行日志
+#[tauri::command]
+async fn clear_logs(state: tauri::State<'_, AppState>) -> Result<(), Problem> {
+    let agent_connected = clear_all_logs(&state);
+    tauri::async_runtime::spawn_blocking(move || logging::clear_all(agent_connected))
+        .await
+        .map_err(Problem::failed)
+}
+
 /// 控制台和控制端服务之间的 WebSocket 地址：会话、画面、声音都走它，不走 Tauri 的 IPC（见 [`console`]）
 #[tauri::command]
 async fn console_url(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<String, Problem> {
@@ -834,7 +912,8 @@ pub fn run() {
     if let Some(code) = host::virtual_display::cli() {
         std::process::exit(code);
     }
-    init_logging();
+    let s = config::settings();
+    logging::init(logging::Role::Client, s.logging, s.log_level);
     // Windows：为所有用户安装的 Airhand 由系统服务运行被控端；仅为当前用户安装的（没有系统服务）和调试构建直接运行时
     // 一样，被控端在本进程里运行。发布版没有安装时不能运行，提示运行安装程序
     #[cfg(windows)]
@@ -922,6 +1001,9 @@ pub fn run() {
             set_language,
             set_theme,
             set_enhance,
+            set_logging,
+            set_log_level,
+            clear_logs,
             clipboard_text,
             set_fullscreen,
             window_fullscreen,
@@ -976,6 +1058,8 @@ pub fn run() {
             let mut rx = hub.subscribe();
             tauri::async_runtime::spawn(async move {
                 let mut lang = None;
+                let mut log_on = None;
+                let mut log_level = None;
                 loop {
                     let st = rx.borrow_and_update().clone();
                     tray::refresh(&handle, &st);
@@ -985,6 +1069,12 @@ pub fn run() {
                             let _ = w.set_title(&console_title());
                         }
                         let _ = handle.emit_to(CONSOLE, "lang-changed", cur);
+                    }
+                    if log_on.replace(st.logging) != Some(st.logging) {
+                        let _ = handle.emit_to(CONSOLE, "logging-changed", st.logging);
+                    }
+                    if log_level.replace(st.log_level) != Some(st.log_level) {
+                        let _ = handle.emit_to(CONSOLE, "log-level-changed", st.log_level);
                     }
                     if rx.changed().await.is_err() {
                         break;
@@ -1250,16 +1340,6 @@ fn record_login_item(s: login_item::State) {
     if let Err(e) = config::save_autostart(on) {
         warn!("can't save the open at login setting: {e:#}");
     }
-}
-
-fn init_logging() {
-    let filter = tracing_subscriber::EnvFilter::try_from_env("AIRHAND_LOG")
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,quinn=warn,quinn_proto=warn"));
-    // 只输出到 stderr，绝不写日志文件
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .try_init();
 }
 
 /// Linux：收到 SIGTERM（注销/关机）、SIGINT（终端里按 Ctrl+C）、SIGHUP 时正常退出，照样清理临时目录。

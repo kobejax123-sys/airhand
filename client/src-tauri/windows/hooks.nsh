@@ -620,8 +620,14 @@ FunctionEnd
       DeleteRegKey HKLM "${AIRHAND_VDDKEY}"
     ${EndIf}
     DeleteRegKey /ifempty HKLM "${MANUKEY}"
-    ; Tauri 的应用数据目录（只在勾选"删除应用程序数据"时删除；要按当前用户上下文删，放到最后切一次 SetShellVarContext）
+    ; 共享日志与 Tauri 应用数据目录（只在勾选"删除应用程序数据"时删除）
     ${If} $DeleteAppDataCheckboxState = 1
+      ReadRegStr $2 HKLM "SYSTEM\CurrentControlSet\Services\Airhand" "ImagePath"
+      ${If} $2 == ""
+        SetShellVarContext all
+        RMDir /r "$APPDATA\Airhand\logs"
+        RMDir "$APPDATA\Airhand"
+      ${EndIf}
       SetShellVarContext current
       RMDir /r "$APPDATA\${BUNDLEID}"
       RMDir /r "$LOCALAPPDATA\${BUNDLEID}"

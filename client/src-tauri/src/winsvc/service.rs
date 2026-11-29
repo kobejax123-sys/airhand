@@ -70,7 +70,8 @@ static GLOBALS: OnceLock<Globals> = OnceLock::new();
 
 /// 由服务管理器启动时的入口
 pub fn run() -> i32 {
-    super::init_debug_logging();
+    let s = crate::config::settings();
+    crate::logging::init(crate::logging::Role::Service, s.logging, s.log_level);
     let mut name: Vec<u16> = SERVICE_NAME.encode_utf16().chain([0]).collect();
     let table = [
         SERVICE_TABLE_ENTRYW {
@@ -210,7 +211,21 @@ fn supervise(stop: &Owned, session_changed: &Owned) {
     let mut agent: Option<Agent> = None;
     let mut backoff = Duration::from_secs(1);
     let mut next_try = Instant::now();
+    let cfg_path = crate::config::path();
+    let mut cfg_mtime = cfg_path
+        .as_ref()
+        .and_then(|p| std::fs::metadata(p).ok()?.modified().ok());
     loop {
+        if let Some(p) = &cfg_path {
+            let mtime = std::fs::metadata(p).ok().and_then(|m| m.modified().ok());
+            if mtime != cfg_mtime {
+                cfg_mtime = mtime;
+                if let Some((on, level)) = crate::config::read_log_state() {
+                    crate::logging::set_enabled(on);
+                    crate::logging::set_level(level);
+                }
+            }
+        }
         // 0xFFFFFFFF：正在切换会话；会话 0 不能显示界面
         let console = unsafe { WTSGetActiveConsoleSessionId() };
         if let Some(a) = &agent {

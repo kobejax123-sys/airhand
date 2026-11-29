@@ -204,7 +204,16 @@ class WebConsole extends ConsoleLink implements Backend {
   async setLanguage() {}
   async setTheme() {}
   async setEnhance() {}
+  async setLogging() {}
+  async setLogLevel() {}
+  async clearLogs() {}
   onLangChanged() {
+    return () => {};
+  }
+  onLoggingChanged() {
+    return () => {};
+  }
+  onLogLevelChanged() {
     return () => {};
   }
   async setWindowFullscreen() {}

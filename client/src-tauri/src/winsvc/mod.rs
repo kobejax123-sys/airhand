@@ -177,39 +177,6 @@ fn init_console_logging() {
         .try_init();
 }
 
-/// 服务和被控端没有控制台：日志写到 Windows 调试输出，一条日志一次 `OutputDebugString`
-fn init_debug_logging() {
-    struct DebugOut(Vec<u8>);
-    impl std::io::Write for DebugOut {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    impl Drop for DebugOut {
-        fn drop(&mut self) {
-            if self.0.is_empty() {
-                return;
-            }
-            let text = format!("Airhand: {}", String::from_utf8_lossy(&self.0));
-            unsafe {
-                windows::Win32::System::Diagnostics::Debug::OutputDebugStringW(&HSTRING::from(text))
-            };
-        }
-    }
-    let filter = tracing_subscriber::EnvFilter::try_from_env("AIRHAND_LOG")
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,quinn=warn,quinn_proto=warn"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(|| DebugOut(Vec::new()))
-        .with_ansi(false)
-        .without_time()
-        .try_init();
-}
-
 // ───────────────────────────── 服务管理器 ─────────────────────────────
 
 /// 服务管理器的句柄，Drop 时关闭
@@ -483,6 +450,7 @@ fn install() -> Result<()> {
     let bin = HSTRING::from(format!("\"{}\" --service", exe.display()));
     let display = HSTRING::from("Airhand");
     crate::config::ensure_file().context("can't create config.toml")?;
+    crate::logging::ensure_shared_dir();
     let autostart = crate::config::settings().autostart;
     let start_type: SERVICE_START_TYPE = if autostart {
         SERVICE_AUTO_START
