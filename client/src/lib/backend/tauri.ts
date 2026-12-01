@@ -6,7 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { Backend, PopoutFrames, SavedDevice, WindowFrame } from "../api";
+import type { Backend, PopoutFrames, SavedDevice, ServerConfig, ServerSettings, WindowFrame } from "../api";
 import { ConsoleLink } from "../console";
 import type { Lang } from "../i18n";
 
@@ -44,10 +44,16 @@ const popoutFrames: PopoutFrames = {
   close: (label) => invoke<void>("popout_close", { label }),
 };
 
+/** 中转服务器的设置（见 src-tauri/src/config.rs 的 set_server）：保存后本机的被控端和控制台用新的设置重新连接 */
+const serverSettings: ServerSettings = {
+  get: () => invoke<ServerConfig>("server_config"),
+  set: (server, fingerprint) => invoke<ServerConfig>("set_server_config", { server, fingerprint }),
+};
 class DesktopConsole extends ConsoleLink implements Backend {
   readonly kind = "desktop" as const;
   readonly frame = windowFrame();
   readonly popouts = popoutFrames;
+  readonly serverSettings = serverSettings;
 
   constructor() {
     super(() => invoke<string>("console_url"));
