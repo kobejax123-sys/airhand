@@ -16,7 +16,7 @@ use airhand_proto::handshake::SEAL_OVERHEAD;
 use airhand_proto::minicbor::Decode;
 use airhand_proto::session::{ControllerMsg, HostMsg};
 use anyhow::{Context, Result};
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use quinn::SendStream;
 use std::future::Future;
 use std::time::Duration;
@@ -25,13 +25,22 @@ use tracing::debug;
 
 use crate::secure::{Opener, Sealer};
 
-/// 加密一帧（`u32 长度 | 明文`）。编码时多留了加密开销的位置，通常不用重新分配（[`framing::encode_with_spare`]、
-/// `airhand_proto::media::frame`）；同一份数据发给几个会话时（例如 Android 的广播）这里拷贝一次，每个会话的密钥不一样
+/// 加密一帧（`u32 长度 | 明文`）。编码时多留了加密开销的位置（[`framing::encode_with_spare`]、
+/// `airhand_proto::media::frame`），独占时直接原地加密；同一份数据发给几个会话时（例如 Android 的广播）才拷贝一次
 pub fn seal(frame: Bytes, sealer: &mut Sealer) -> Result<Bytes> {
-    let mut v = Vec::from(frame);
-    v.reserve(SEAL_OVERHEAD);
-    sealer.seal_frame(&mut v)?;
-    Ok(Bytes::from(v))
+    let mut buf = match frame.try_into_mut() {
+        Ok(mut buf) => {
+            buf.reserve(SEAL_OVERHEAD);
+            buf
+        }
+        Err(shared) => {
+            let mut buf = BytesMut::with_capacity(shared.len() + SEAL_OVERHEAD);
+            buf.extend_from_slice(&shared);
+            buf
+        }
+    };
+    sealer.seal_frame_mut(&mut buf)?;
+    Ok(buf.freeze())
 }
 
 /// 写任务从哪里取下一帧（明文，已经带长度前缀）：消息通道是 `crate::queue` 的队列，大块通道也可以是普通的 `mpsc`
@@ -161,5 +170,19 @@ mod tests {
             })
         ));
         assert!(open_datagram::<ControllerDatagram>(&mut opener, &packet).is_none());
+    }
+
+    #[test]
+    fn seal_reuses_unique_frame_buffer_in_place() {
+        use airhand_proto::media;
+        let (mut sealer, mut opener) = crate::secure::test_lane(false);
+        let raw = media::frame(&[1u8; media::HEADER_LEN], &[b"hello-world"]);
+        let ptr = raw.as_ptr();
+        let bytes = Bytes::from(raw);
+        let sealed = seal(bytes, &mut sealer).unwrap();
+        assert_eq!(sealed.as_ptr(), ptr);
+        let mut body = sealed[4..].to_vec();
+        opener.open(&mut body).unwrap();
+        assert_eq!(&body[media::HEADER_LEN..], b"hello-world");
     }
 }

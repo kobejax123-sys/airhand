@@ -305,18 +305,37 @@ where
     let writer = async move {
         let mut ping = tokio::time::interval(PING_EVERY);
         ping.tick().await;
+        let mut permits = Vec::with_capacity(32);
         loop {
-            let (msg, _permit) = tokio::select! {
+            let (msg, permit) = tokio::select! {
                 m = rx.recv() => match m {
                     Some(m) => (m.message, Some(m.permit)),
                     None => return,
                 },
                 _ = ping.tick() => (WsMessage::Ping, None),
             };
-            if let Err(e) = sink.send(msg).await {
+            if let Some(p) = permit {
+                permits.push(p);
+            }
+            if let Err(e) = sink.feed(msg).await {
                 debug!("sending to the console failed: {e}");
                 return;
             }
+            let mut batch = 1usize;
+            while batch < 32 {
+                let Ok(m) = rx.try_recv() else { break };
+                permits.push(m.permit);
+                if let Err(e) = sink.feed(m.message).await {
+                    debug!("sending to the console failed: {e}");
+                    return;
+                }
+                batch += 1;
+            }
+            if let Err(e) = sink.flush().await {
+                debug!("sending to the console failed: {e}");
+                return;
+            }
+            permits.clear();
         }
     };
 

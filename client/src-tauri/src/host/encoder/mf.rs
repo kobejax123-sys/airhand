@@ -987,6 +987,10 @@ impl VideoEncoder for MfEncoder {
         }
     }
 
+    fn set_fps(&mut self, fps: u8) {
+        self.fps = fps;
+    }
+
     fn encode(&mut self, bgra: &[u8], force_key: bool) -> Result<Option<EncodedFrame>> {
         if self.gpu.is_some() {
             bail!("this encoder takes textures on the GPU");

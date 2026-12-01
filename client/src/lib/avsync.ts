@@ -37,12 +37,9 @@ export interface AvSyncStats {
   extraMs: number;
 }
 
-function percentile(values: number[], p: number): number {
-  const s = [...values].sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.floor(s.length * p))];
-}
-
 export class AvSync {
+  private static readonly CAP = 600;
+
   /** 是否生效（由会话设置：用户打开了开关并且正在播放声音）。不生效时画面立即显示、声音不额外等待 */
   enabled = false;
   /** 声音额外延迟（已下发给播放器的值） */
@@ -52,10 +49,24 @@ export class AvSync {
   private audio: number | null = null;
   /** 去掉额外延迟后的声音偏移 */
   private audioBase: number | null = null;
-  /** 最近的画面偏移样本 */
-  private video: { at: number; off: number }[] = [];
+  /** 最近的画面偏移样本（固定容量环形缓冲，避免每帧分配对象和 shift 挪数组） */
+  private readonly videoAt = new Float64Array(AvSync.CAP);
+  private readonly videoOff = new Float64Array(AvSync.CAP);
+  private readonly sortBuf = new Float64Array(AvSync.CAP);
+  private vHead = 0;
+  private vCount = 0;
   private lastUpdate = -Infinity;
   private delayAvg = 0;
+
+  private percentile(p: number): number {
+    const n = this.vCount;
+    for (let i = 0; i < n; i++) {
+      this.sortBuf[i] = this.videoOff[(this.vHead + i) % AvSync.CAP];
+    }
+    const slice = this.sortBuf.subarray(0, n);
+    slice.sort();
+    return slice[Math.min(n - 1, Math.floor(n * p))];
+  }
 
   /** 声音时钟报告：被控端 `hostUs` 采集的声音在本地 `localMs` 被听到。`appliedMs` = 已生效的额外延迟 */
   onAudioClock(hostUs: number, localMs: number, appliedMs: number) {
@@ -72,9 +83,18 @@ export class AvSync {
   onVideo(hostUs: number, arrivalMs: number, decodeMs: number): number {
     const host = hostUs / 1000;
     const ready = arrivalMs + decodeMs + DISPLAY_MS;
-    this.video.push({ at: arrivalMs, off: ready - host });
-    while (this.video.length > 0 && this.video[0].at < arrivalMs - WINDOW_MS) this.video.shift();
-    if (this.video.length > 600) this.video.shift();
+    while (this.vCount > 0 && this.videoAt[this.vHead] < arrivalMs - WINDOW_MS) {
+      this.vHead = (this.vHead + 1) % AvSync.CAP;
+      this.vCount--;
+    }
+    if (this.vCount === AvSync.CAP) {
+      this.vHead = (this.vHead + 1) % AvSync.CAP;
+      this.vCount--;
+    }
+    const tail = (this.vHead + this.vCount) % AvSync.CAP;
+    this.videoAt[tail] = arrivalMs;
+    this.videoOff[tail] = ready - host;
+    this.vCount++;
 
     let due = arrivalMs;
     if (this.enabled && this.audio !== null) {
@@ -90,29 +110,23 @@ export class AvSync {
     let next = this.extraMs;
     if (!this.enabled || this.audioBase === null) {
       next = 0;
-    } else if (nowMs - this.lastUpdate >= UPDATE_MS && this.video.length >= 10) {
+    } else if (nowMs - this.lastUpdate >= UPDATE_MS && this.vCount >= 10) {
+      this.lastUpdate = nowMs;
       // 画面偏移取 90 分位：偶尔一帧慢不至于让声音跟着等，持续慢才等
-      const v = percentile(
-        this.video.map((s) => s.off),
-        0.9,
-      );
+      const v = this.percentile(0.9);
       const want = Math.min(MAX_EXTRA_MS, Math.max(0, v - this.audioBase));
       if (want > this.extraMs + RAISE_MS) next = Math.round(want + 5);
       else if (want < this.extraMs - LOWER_MS) next = Math.round(want > 0 ? want + 5 : 0);
     }
     if (next === this.extraMs) return null;
-    this.lastUpdate = nowMs;
     this.extraMs = next;
     return next;
   }
 
   stats(): AvSyncStats {
     let skew: number | null = null;
-    if (this.audioBase !== null && this.video.length > 0) {
-      skew = this.audioBase - percentile(
-        this.video.map((s) => s.off),
-        0.5,
-      );
+    if (this.audioBase !== null && this.vCount > 0) {
+      skew = this.audioBase - this.percentile(0.5);
     }
     return { skewMs: skew, videoDelayMs: Math.max(0, this.delayAvg), extraMs: this.extraMs };
   }
@@ -121,7 +135,9 @@ export class AvSync {
   reset() {
     this.audio = null;
     this.audioBase = null;
-    this.video = [];
+    this.vHead = 0;
+    this.vCount = 0;
+    this.lastUpdate = -Infinity;
     this.delayAvg = 0;
   }
 }

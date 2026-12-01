@@ -61,6 +61,7 @@ const AUTO_LOCK_AFTER_MS = 300;
  * 否则等到那个时候再发合并好的。指针事件的频率不超过 1000 / MOVE_INTERVAL_MS 时每一下都不用等
  */
 const MOVE_INTERVAL_MS = 8;
+const EMPTY_EVENTS: InputEvent[] = [];
 /** 锁定时按住 Esc 这么久就解除锁定（见文件开头） */
 const ESC_HOLD_MS = 1000;
 /**
@@ -424,8 +425,9 @@ export class RemoteInput {
 
   /** 按着的鼠标键变了：发按下 / 松开（同时按几个键时，后按的键也只在 pointermove 里出现） */
   private buttonEvents(now: number): InputEvent[] {
-    const out: InputEvent[] = [];
     const changed = now ^ this.buttons;
+    if (!changed) return EMPTY_EVENTS;
+    const out: InputEvent[] = [];
     for (const [bit, button] of BUTTON_BITS) {
       if (changed & bit) out.push({ type: "mouseButton", button, down: (now & bit) !== 0 });
     }
@@ -465,7 +467,8 @@ export class RemoteInput {
       if (buttons.length) this.enqueue(buttons, true);
     } else {
       // 绝对坐标：先移到按下 / 松开的位置
-      this.enqueue([{ type: "mouseMove", ...this.pos(e) }, ...buttons], urgent || buttons.length > 0);
+      const moveEvent: InputEvent = { type: "mouseMove", ...this.pos(e) };
+      this.enqueue(buttons.length ? [moveEvent, ...buttons] : [moveEvent], urgent || buttons.length > 0);
     }
     // 松开最后一个键（照上面的方式发出去之后）：按着键期间光标出现了的，现在解除
     if (buttons.length) this.settleRemoteCursor();

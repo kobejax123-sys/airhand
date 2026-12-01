@@ -24,6 +24,7 @@ use airhand_proto::minicbor::{self, Encode};
 use airhand_proto::session::{QualitySettings, StreamView};
 use airhand_proto::{Role, SESSION_VERSION, SessionLane, datagram};
 use anyhow::{Context, Result, anyhow, bail};
+use bytes::BytesMut;
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::hkdf;
 use spake2::{Ed25519Group, Identity as PakeId, Password, Spake2};
@@ -126,6 +127,17 @@ impl Sealer {
         Ok(())
     }
 
+    /// 与 [`Self::seal_frame`] 相同，直接原地加密独占的 [`BytesMut`]（保留预留容量时零拷贝）
+    pub(crate) fn seal_frame_mut(&mut self, frame: &mut BytesMut) -> Result<()> {
+        anyhow::ensure!(frame.len() >= PREFIX, "not a frame");
+        let (tag, c) = self.seal_inplace(&mut frame[PREFIX..])?;
+        frame.extend_from_slice(&tag);
+        frame.extend_from_slice(&c.to_le_bytes());
+        let len = (frame.len() - PREFIX) as u32;
+        frame[..PREFIX].copy_from_slice(&len.to_le_bytes());
+        Ok(())
+    }
+
     /// 加密一段负载（不带长度前缀），返回密封单元 `密文 | 标签 | 计数`
     pub fn seal(&mut self, plaintext: &[u8]) -> Result<Vec<u8>> {
         let mut out = Vec::with_capacity(plaintext.len() + SEAL_OVERHEAD);
@@ -162,15 +174,24 @@ impl Sealer {
         Ok(d)
     }
 
-    /// 把 `buf[start..]` 原地加密，后面追加标签和计数
-    fn seal_at(&mut self, buf: &mut Vec<u8>, start: usize) -> Result<()> {
+    fn seal_inplace(&mut self, plain: &mut [u8]) -> Result<([u8; 16], u64)> {
         let c = self.counter;
         self.counter = c.checked_add(1).context("nonce counter exhausted")?;
         let tag = self
             .key
-            .seal_in_place_separate_tag(nonce(c), Aad::empty(), &mut buf[start..])
+            .seal_in_place_separate_tag(nonce(c), Aad::empty(), plain)
             .map_err(|_| anyhow!("encryption failed"))?;
-        buf.extend_from_slice(tag.as_ref());
+        let tag_bytes: [u8; 16] = tag
+            .as_ref()
+            .try_into()
+            .map_err(|_| anyhow!("unexpected AEAD tag length"))?;
+        Ok((tag_bytes, c))
+    }
+
+    /// 把 `buf[start..]` 原地加密，后面追加标签和计数
+    fn seal_at(&mut self, buf: &mut Vec<u8>, start: usize) -> Result<()> {
+        let (tag, c) = self.seal_inplace(&mut buf[start..])?;
+        buf.extend_from_slice(&tag);
         buf.extend_from_slice(&c.to_le_bytes());
         Ok(())
     }

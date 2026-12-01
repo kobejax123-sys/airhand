@@ -195,6 +195,14 @@ export class RemoteSession {
   private readonly canvases: HTMLCanvasElement[] = [];
   /** 每一路画面的 canvas 在哪个窗口里（第 i 项是第 i 路；null = 主窗口，见 placeCanvases） */
   private readonly canvasHome: (Popout | null)[] = [];
+  /** 缓存主窗口各路 canvas 的可视区域与 CSS 宽度，避免每次 pointermove / 光标更新强制触发页面重排 */
+  private cachedMain: number[] = [];
+  private cachedMainRects: { left: number; top: number; width: number; height: number }[] = [];
+  private canvasCssWidths: number[] = [];
+  private rectsDirty = true;
+  private readonly onViewportShift = () => {
+    this.rectsDirty = true;
+  };
   /** 放到单独窗口里的显示器（按名字：对方插拔显示器时序号可能变）。正在打开、还没准备好的在 opening 里 */
   private readonly popouts = new Map<string, Detached>();
   private readonly opening = new Map<string, Popout>();
@@ -846,7 +854,7 @@ export class RemoteSession {
     const display = this.displays[this.shown[i]] ?? this.displays[this.currentDisplay];
     const frame = this.frames[i] ?? this.frames[0];
     const srcWidth = display?.width || frame.w;
-    const cssWidth = this.canvases[i]?.getBoundingClientRect().width || frame.w;
+    const cssWidth = this.canvasCssWidths?.[i] || this.canvases[i]?.getBoundingClientRect().width || frame.w;
     return cssWidth / srcWidth;
   }
 
@@ -864,12 +872,27 @@ export class RemoteSession {
     host.appendChild(this.screen);
     this.resizeObs = new ResizeObserver(() => this.layout());
     this.resizeObs.observe(host);
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("resize", this.onViewportShift);
+      window.addEventListener("scroll", this.onViewportShift, { capture: true, passive: true });
+    }
+    if (typeof this.screen.addEventListener === "function") {
+      this.screen.addEventListener("pointerdown", this.onViewportShift, { capture: true });
+    }
     this.layout();
   }
 
   detach() {
     this.resizeObs?.disconnect();
     this.resizeObs = null;
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("resize", this.onViewportShift);
+      window.removeEventListener("scroll", this.onViewportShift, { capture: true });
+    }
+    if (typeof this.screen.removeEventListener === "function") {
+      this.screen.removeEventListener("pointerdown", this.onViewportShift, { capture: true });
+    }
+    this.rectsDirty = true;
     if (this.hostEl && this.screen.parentElement === this.hostEl) this.hostEl.removeChild(this.screen);
     this.hostEl = null;
   }
@@ -949,6 +972,7 @@ export class RemoteSession {
       const tile = tiles[k];
       if (k < 0 || !tile) {
         st.display = "none";
+        (this.canvasCssWidths ??= [])[i] = 0;
         return;
       }
       st.display = "";
@@ -959,6 +983,7 @@ export class RemoteSession {
         size = fitSize(fw, fh, tile.w, tile.h);
         this.sendLayout(i, area ? { w: tile.w, h: tile.h } : null, enhance);
       }
+      (this.canvasCssWidths ??= [])[i] = size.w / dpr;
       st.left = `${(tile.x + Math.floor((tile.w - size.w) / 2)) / dpr}px`;
       st.top = `${(tile.y + Math.floor((tile.h - size.h) / 2)) / dpr}px`;
       st.width = `${size.w / dpr}px`;
@@ -972,6 +997,7 @@ export class RemoteSession {
       ss.left = `${align(c.left)}px`;
       ss.top = `${align(c.top)}px`;
     }
+    this.rectsDirty = true;
     return true;
   }
 
@@ -991,6 +1017,7 @@ export class RemoteSession {
     const { w: fw, h: fh } = this.frames[i] ?? (display ? { w: display.width, h: display.height } : this.frameSize(i));
     const size = fitSize(fw, fh, area.w, area.h);
     this.sendLayout(i, area, enhance);
+    (this.canvasCssWidths ??= [])[i] = size.w / dpr;
     const ss = p.screen.style;
     ss.width = `${size.w / dpr}px`;
     ss.height = `${size.h / dpr}px`;
@@ -1081,6 +1108,7 @@ export class RemoteSession {
       this.sentLayouts[i] = "";
       this.view.addCanvas(i, c);
     }
+    this.rectsDirty = true;
   }
 
   /** 第 display 个显示器在哪个窗口里：弹出去了的是它的弹出窗口，否则是主窗口（null） */
@@ -1098,9 +1126,13 @@ export class RemoteSession {
 
   /** 指针（屏幕坐标）在主窗口里的第几路画面上的哪里：落在缝里、外面时是最近的那一路的边上 */
   private locate(x: number, y: number): { x: number; y: number; stream: number } {
-    const main = this.mainStreams;
-    const hit = hitTest(main.map((i) => this.canvases[i].getBoundingClientRect()), x, y);
-    return hit ? { x: hit.x, y: hit.y, stream: main[hit.index] } : { x: 0, y: 0, stream: main[0] ?? 0 };
+    if (this.rectsDirty !== false) {
+      this.rectsDirty = false;
+      this.cachedMain = this.mainStreams;
+      this.cachedMainRects = this.cachedMain.map((i) => this.canvases[i].getBoundingClientRect());
+    }
+    const hit = hitTest(this.cachedMainRects, x, y);
+    return hit ? { x: hit.x, y: hit.y, stream: this.cachedMain[hit.index] } : { x: 0, y: 0, stream: this.cachedMain[0] ?? 0 };
   }
 
   /** 指针（弹出窗口里的坐标）在那个窗口的画面上的哪里 */

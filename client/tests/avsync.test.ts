@@ -123,3 +123,19 @@ test("还没有声音时不推迟画面", () => {
   assert.equal(sync.onVideo(1_000_000, 5000, 5), 5000);
   assert.equal(sync.stats().skewMs, null);
 });
+
+test("稳态后 update 仍按 2 秒节流而非每帧重算", () => {
+  const sync = new AvSync();
+  sync.enabled = true;
+  for (let t = 0; t < 3000; t += 16) {
+    sync.onAudioClock((t - 95) * 1000, t, 0);
+    sync.onVideo((t - 20) * 1000, t, 5);
+  }
+  assert.equal(sync.update(3000), null);
+  // 刚检查过（t=3000），2 秒内再调即使强行改动内部或高频调用也不应提前触发
+  assert.equal((sync as any).lastUpdate, 3000);
+  assert.equal(sync.update(3016), null);
+  assert.equal((sync as any).lastUpdate, 3000);
+  assert.equal(sync.update(5000), null);
+  assert.equal((sync as any).lastUpdate, 5000);
+});

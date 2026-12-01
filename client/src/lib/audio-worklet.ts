@@ -65,11 +65,11 @@ class AirhandAudio extends AudioWorkletProcessor {
     const out = outputs[0];
     if (out && out.length > 0) {
       const n = out[0].length;
-      // 在 pull 之前取：currentTime 就是这一块第一个采样的输出时间
-      const clock = this.jb.clock();
-      this.jb.pull(out, n);
+      // 在 pull 之前取：currentTime 就是这一块第一个采样的输出时间；只在满汇报周期时才构造对象
       this.sinceClock += n / sampleRate;
-      if (clock && this.sinceClock >= CLOCK_INTERVAL) {
+      const clock = this.sinceClock >= CLOCK_INTERVAL ? this.jb.clock() : null;
+      this.jb.pull(out, n);
+      if (clock) {
         this.sinceClock = 0;
         this.post({ type: "clock", ctxTime: currentTime, hostUs: clock.hostUs, appliedMs: clock.appliedMs });
       }

@@ -389,6 +389,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         let e = enc.as_mut().unwrap();
         // 不自适应时就是画质设置里的码率；编码器自己会跳过没变的
         e.set_bitrate(ctrl.flow.bitrate_kbps());
+        e.set_fps(settings.fps);
         // 参考帧：控制端等不到帧时从它有的长期参考帧恢复（做不到就编关键帧），平时隔一阵标一个长期参考帧
         let plan = ctrl.flow.plan(e.ltr_slots());
         force |= plan.key;

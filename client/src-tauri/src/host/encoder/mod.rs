@@ -128,6 +128,8 @@ pub trait VideoEncoder {
     fn info(&self) -> &EncoderInfo;
     /// 运行时调整码率（不重建编码器、不产生关键帧）。
     fn set_bitrate(&mut self, kbps: u32);
+    /// 运行时调整期望帧率（不重建编码器）。
+    fn set_fps(&mut self, _fps: u8) {}
     /// 能控制几个长期参考帧的槽位（0：不能，丢了帧只能编关键帧，见 `airhand_link::refs`）
     fn ltr_slots(&self) -> u8 {
         0
@@ -342,7 +344,6 @@ impl Encoder {
         self.src_w == frame.width
             && self.src_h == frame.height
             && self.source == frame.gpu.as_ref().map(GpuFrame::source)
-            && self.fps == s.fps
             && self.max_short == s.max_short
             && self.codec == s.codec
     }
@@ -358,6 +359,13 @@ impl Encoder {
 
     pub fn set_bitrate(&mut self, kbps: u32) {
         self.inner.set_bitrate(kbps);
+    }
+
+    pub fn set_fps(&mut self, fps: u8) {
+        if fps != self.fps {
+            self.fps = fps;
+            self.inner.set_fps(fps);
+        }
     }
 
     /// 见 [`VideoEncoder::ltr_slots`]
@@ -520,6 +528,22 @@ mod tests {
     #[test]
     fn software_h264() {
         assert_eq!(check(Codec::H264, false).as_deref(), Some("OpenH264"));
+    }
+
+    #[test]
+    fn fps_change_keeps_encoder_compatible() {
+        let frame = synthetic(1280, 720);
+        let s30 = QualitySettings {
+            codec: Codec::H264,
+            fps: 30,
+            max_short: 0,
+            ..Default::default()
+        };
+        let mut s60 = s30.clone();
+        s60.fps = 60;
+        let mut enc = Encoder::new(&frame, &s30, 3000, false, false).unwrap();
+        assert!(enc.compatible(&frame, &s60));
+        enc.set_fps(60);
     }
 
     #[cfg(any(windows, target_os = "macos"))]
