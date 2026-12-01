@@ -40,8 +40,17 @@ fn query(flags: QUERY_DISPLAY_CONFIG_FLAGS) -> Result<Config> {
         unsafe { GetDisplayConfigBufferSizes(flags, &mut np, &mut nm) }
             .ok()
             .context("GetDisplayConfigBufferSizes")?;
+        if np == 0 {
+            return Ok(Config {
+                paths: Vec::new(),
+                modes: Vec::new(),
+            });
+        }
+        // 所有显示器都断开时 QDC_ALL_PATHS 可能给出 nm == 0，但 QueryDisplayConfig 要求数组长度 >= 1，否则报参数错误
+        let mode_cap = nm.max(1);
         let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
-        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_cap as usize];
+        nm = mode_cap;
         let r = unsafe {
             QueryDisplayConfig(
                 flags,

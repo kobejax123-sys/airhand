@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
 use super::block::Blocker;
-use super::plan::{Plan, Step, Wants};
+use super::plan::{Facts, Plan, Step, Wants};
 use super::{HUB, Mode, device, fail, topology};
 use crate::host::desktop;
 
@@ -71,13 +71,31 @@ fn run() {
             blocker = None;
         }
         desktop::follow();
-        let facts = device::enabled().and_then(topology::facts);
+        let facts = match device::enabled() {
+            Ok(e) => topology::facts(e).map_err(|err| (Some(e), err)),
+            Err(err) => Err((None, err)),
+        };
         let facts = match facts {
             Ok(f) => {
                 look_failures = 0;
                 f
             }
-            Err(e) => {
+            // 查不到显示设置（例如所有显示器断电后 QueryDisplayConfig 报错）但已有会话需要补屏或防窥：
+            // 若 DXGI 也列不出任何显示器且虚拟显示器尚未启用，直接按无显示器推进状态机去启用它，避免死等
+            Err((Some(false), e))
+                if (wants.privacy || wants.sessions)
+                    && crate::host::capture::displays().is_empty() =>
+            {
+                if look_failures == 0 {
+                    warn!("can't look at the displays ({e:#}); enabling the virtual display anyway");
+                }
+                look_failures += 1;
+                Facts {
+                    enabled: false,
+                    ..Facts::default()
+                }
+            }
+            Err((enabled, e)) => {
                 look_failures += 1;
                 if look_failures == 1 || look_failures.is_multiple_of(LOOK_TRIES) {
                     warn!("can't look at the displays: {e:#}");
@@ -90,8 +108,10 @@ fn run() {
                 // 不然补屏要晚好几秒。一直查不到就慢下来
                 wait(if look_failures < LOOK_TRIES {
                     BUSY
-                } else {
+                } else if wants.privacy || wants.sessions || enabled.unwrap_or(false) {
                     Duration::from_secs(5)
+                } else {
+                    IDLE
                 });
                 continue;
             }
