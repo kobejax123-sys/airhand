@@ -1,0 +1,208 @@
+# 构建 Windows x64 Beta 安装包（只跑 windows-latest，不触发其他平台）。
+#
+# 两种触发方式：
+#   方式 1（任意分支直接可用，无需合并到 main）：推送 win-beta-<版本号> 标签，例如：
+#     git tag -a win-beta-0.4.6-beta.1 -m "Windows Beta 0.4.6-beta.1"
+#     git push origin win-beta-0.4.6-beta.1
+#     → 自动构建并发布为 GitHub Pre-release，同时上传到 Actions Artifacts
+#
+#   方式 2（当本文件存在于默认分支 main 时）：在 GitHub 仓库 Actions → Windows Beta → Run workflow，
+#     选择目标分支（如 develop_Jax）、填写版本号后手动触发。
+#
+# 中转服务器配置优先级：手动输入参数 > 仓库 Variables (AIRHAND_SERVER / AIRHAND_SERVER_FP) > 程序内置默认值。
+name: Windows Beta
+
+on:
+  push:
+    tags:
+      - "win-beta-*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号（SemVer，例如 0.4.6-beta.1）"
+        required: true
+        default: "0.4.6-beta.1"
+        type: string
+      publish_release:
+        description: "同时发布为 GitHub Pre-release（否则仅保存为 Actions Artifact）"
+        required: false
+        default: false
+        type: boolean
+      server:
+        description: "中转服务器地址 host:port（留空则使用仓库变量 AIRHAND_SERVER）"
+        required: false
+        default: ""
+        type: string
+      server_fp:
+        description: "服务器证书 SHA-256 指纹（留空则使用仓库变量 AIRHAND_SERVER_FP）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-beta-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Validate inputs & resolve server config
+        id: cfg
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_SERVER: ${{ inputs.server }}
+          INPUT_SERVER_FP: ${{ inputs.server_fp }}
+          VAR_SERVER: ${{ vars.AIRHAND_SERVER }}
+          VAR_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            raw_ver="${REF_NAME#win-beta-}"
+            publish="true"
+            release_tag="$REF_NAME"
+          else
+            raw_ver="$INPUT_VERSION"
+            publish="$INPUT_PUBLISH"
+            release_tag="win-beta-${INPUT_VERSION#v}"
+          fi
+
+          version="${raw_ver#v}"
+          if [[ ! "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid version '$raw_ver' (expected X.Y.Z or X.Y.Z-beta.1)"
+            exit 1
+          fi
+          base="${BASH_REMATCH[1]}"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "BASE_VERSION=$base" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=$release_tag" >> "$GITHUB_ENV"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
+          server="${INPUT_SERVER:-$VAR_SERVER}"
+          server_fp="${INPUT_SERVER_FP:-$VAR_SERVER_FP}"
+
+          if [ -n "$server" ]; then
+            echo "AIRHAND_SERVER=$server" >> "$GITHUB_ENV"
+          else
+            echo "::notice::AIRHAND_SERVER is not set; using built-in default (can be changed later in config.toml)"
+          fi
+
+          if [ -n "$server_fp" ]; then
+            fp_digits="$(printf '%s' "$server_fp" | tr -d ' :\t\r\n')"
+            if [[ ! "$fp_digits" =~ ^[0-9A-Fa-f]{64}$ ]]; then
+              echo "::error::AIRHAND_SERVER_FP must be 64 hex digits"
+              exit 1
+            fi
+            echo "AIRHAND_SERVER_FP=$server_fp" >> "$GITHUB_ENV"
+          fi
+
+          {
+            echo "### Airhand Windows Beta $version"
+            echo "- Ref: \`$REF_NAME\` (\`${GITHUB_SHA:0:7}\`)"
+            echo "- Server: \`${server:-<built-in default>}\`"
+            echo "- Publish Pre-release: \`$publish\` (\`$release_tag\`)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # OpenH264 的 x86 汇编优化（软件编码回退时用）；装不上只是少了汇编，不影响构建
+      - name: Install NASM
+        run: |
+          if choco install nasm -y --no-progress; then
+            echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          else
+            echo "::warning::NASM is unavailable: OpenH264 is built without assembly"
+          fi
+
+      - name: Set Windows desktop version
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const version = process.env.VERSION;
+            const base = process.env.BASE_VERSION;
+            const targets = [
+              ["client/src-tauri/tauri.conf.json", /("version"\s*:\s*")([^"]*)(")/, version],
+              ["client/src-tauri/Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],
+              ["client/setup/Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],
+              ["client/setup/setup.manifest", /(assemblyIdentity\s+version=")([^"]*)(")/, `${base}.0`],
+            ];
+            for (const [file, pattern, value] of targets) {
+              const text = fs.readFileSync(file, "utf8");
+              const found = pattern.exec(text);
+              if (!found) {
+                console.error(`${file}: version field not found`);
+                process.exit(1);
+              }
+              fs.writeFileSync(file, text.replace(pattern, (_, pre, _old, post) => pre + value + post));
+              console.log(`${file}: ${found[2]} -> ${value}`);
+            }
+          '
+
+      - name: Build uninstaller
+        working-directory: client/setup
+        run: |
+          cargo build --release
+          cp target/release/airhand-setup.exe ../src-tauri/windows/airhand-uninstall.exe
+
+      - name: Build Tauri app
+        working-directory: client
+        run: |
+          npm ci --no-audit --no-fund
+          npx tauri build
+
+      - name: Build setup wrapper
+        working-directory: client/setup
+        run: |
+          cargo build --release --features embed-installer
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          cp client/setup/target/release/airhand-setup.exe "dist/Airhand_${VERSION}_windows-x64-setup.exe"
+          (cd dist && sha256sum "Airhand_${VERSION}_windows-x64-setup.exe" > SHA256SUMS.txt)
+          ls -lh dist
+          cat dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-${{ env.VERSION }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish Pre-release
+        if: steps.cfg.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$RELEASE_TAG"
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            gh release create "$tag" \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --title "Airhand ${VERSION} (Windows Beta)" \
+              --notes "Windows x64 beta build from \`$GITHUB_REF_NAME\` (\`${GITHUB_SHA:0:7}\`)."
+          fi
+          gh release upload "$tag" dist/* --clobber
