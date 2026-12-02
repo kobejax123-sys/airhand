@@ -185,6 +185,12 @@ fn drop_encoder(enc: &mut Option<Encoder>) {
     }
 }
 
+/// 部分 Windows 硬件编码器（如 Intel MFT）运行期调用 `SetValue` 改码率会返回成功但实际不生效；
+/// 用户主动调低/调高码率上限时直接重建硬件编码器，确保新码率一定生效，同时不影响自适应微调。
+fn recreate_for_bitrate(hardware: bool, bitrate_changed: bool, dynamic_ok: bool) -> bool {
+    !dynamic_ok || (cfg!(windows) && hardware && bitrate_changed)
+}
+
 fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out: Outbox) {
     capture::raise_priority();
     let mut settings = *ctrl.settings.lock().unwrap();
@@ -219,6 +225,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         if v != ver {
             ver = v;
             let prev_short = settings.max_short;
+            let prev_bitrate = settings.bitrate_kbps;
             settings = *ctrl.settings.lock().unwrap();
             // 只有 macOS 在采集时缩放，其余平台改分辨率不用换采集
             let resized = cfg!(target_os = "macos") && settings.max_short != prev_short;
@@ -241,16 +248,51 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             }
             sub.set_fps(settings.fps);
             pacer.set_fps(settings.fps);
+            let prev_kbps = ctrl.flow.bitrate_kbps();
             ctrl.flow
                 .set_target(settings.bitrate_kbps, settings.adaptive);
+            let target_kbps = ctrl.flow.bitrate_kbps();
+            let bitrate_changed =
+                settings.bitrate_kbps != prev_bitrate || target_kbps != prev_kbps;
             if let Some(e) = &mut enc {
-                e.set_bitrate(ctrl.flow.bitrate_kbps());
-                // 需要重建编码器（例如换了编码格式）：用上一帧马上重建，画面静止时也立即生效，
-                // 控制端也能马上收到新的 HostMsg::Encoder（界面上显示的是实际在用的格式）
-                if let Some(f) = &last_frame
-                    && !e.compatible(f, &settings)
-                {
+                let force_hw_rebuild = cfg!(windows) && e.info().hardware && bitrate_changed;
+                let dynamic_ok = if force_hw_rebuild {
+                    true
+                } else {
+                    e.set_bitrate(target_kbps)
+                };
+                if recreate_for_bitrate(e.info().hardware, bitrate_changed, dynamic_ok) {
+                    if !dynamic_ok {
+                        warn!(
+                            kbps = target_kbps,
+                            encoder = %e.info().name,
+                            "runtime bitrate update rejected, recreating encoder"
+                        );
+                    } else {
+                        info!(
+                            kbps = target_kbps,
+                            prev_kbps,
+                            encoder = %e.info().name,
+                            "recreating hardware encoder to apply bitrate"
+                        );
+                    }
+                    drop_encoder(&mut enc);
                     ctrl.force_key.store(true, Ordering::Release);
+                } else {
+                    if bitrate_changed {
+                        info!(
+                            kbps = target_kbps,
+                            encoder = %e.info().name,
+                            "runtime bitrate updated"
+                        );
+                    }
+                    if let Some(f) = &last_frame
+                        && !e.compatible(f, &settings)
+                    {
+                        // 需要重建编码器（例如换了编码格式）：用上一帧马上重建，画面静止时也立即生效，
+                        // 控制端也能马上收到新的 HostMsg::Encoder（界面上显示的是实际在用的格式）
+                        ctrl.force_key.store(true, Ordering::Release);
+                    }
                 }
             }
             info!(?settings, "quality settings updated");
@@ -404,8 +446,8 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             }
         }
         let e = enc.as_mut().unwrap();
-        // 不自适应时就是画质设置里的码率；编码器自己会跳过没变的
-        e.set_bitrate(ctrl.flow.bitrate_kbps());
+        // 不自适应时就是画质设置里的码率；编码器自己会跳过没变的，自适应微调拒绝热更新时不触发重建震荡
+        let _ = e.set_bitrate(ctrl.flow.bitrate_kbps());
         e.set_fps(settings.fps);
         // 参考帧：控制端等不到帧时从它有的长期参考帧恢复（做不到就编关键帧），平时隔一阵标一个长期参考帧
         let plan = ctrl.flow.plan(e.ltr_slots());
@@ -545,5 +587,14 @@ mod tests {
         drop(control);
         stop.store(false, Ordering::Release);
         assert!(!send_msg_cancellable(&out, &stop, &HostMsg::Notice(None)));
+    }
+
+    #[test]
+    fn recreate_on_rejected_or_windows_hw_manual_bitrate_change() {
+        assert!(recreate_for_bitrate(true, false, false));
+        assert!(recreate_for_bitrate(false, false, false));
+        assert!(!recreate_for_bitrate(false, true, true));
+        assert!(!recreate_for_bitrate(true, false, true));
+        assert_eq!(recreate_for_bitrate(true, true, true), cfg!(windows));
     }
 }

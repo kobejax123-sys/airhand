@@ -603,7 +603,17 @@ impl ControllerService {
         let msg = match cmd {
             Command::Input { sid, events } => return self.input(sid, queue::input(events)),
             Command::Settings { sid, settings } => {
-                (sid, ControllerMsg::Settings(settings.sanitized()))
+                let settings = settings.sanitized();
+                info!(
+                    sid,
+                    fps = settings.fps,
+                    bitrate_kbps = settings.bitrate_kbps,
+                    max_short = settings.max_short,
+                    adaptive = settings.adaptive,
+                    codec = ?settings.codec,
+                    "sending quality settings"
+                );
+                (sid, ControllerMsg::Settings(settings))
             }
             Command::Keyframe { sid, stream } => {
                 let sessions = self.inner.sessions.lock().unwrap();

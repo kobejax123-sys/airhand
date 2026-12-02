@@ -368,29 +368,40 @@ impl VideoEncoder for VtEncoder {
         &self.info
     }
 
-    fn set_bitrate(&mut self, kbps: u32) {
+    fn set_bitrate(&mut self, kbps: u32) -> bool {
         if kbps == self.kbps {
-            return;
+            return true;
         }
-        self.kbps = kbps;
+        let prev = self.kbps;
         let bps = kbps.saturating_mul(1000).min(i32::MAX as u32) as i32;
         // 平均码率 + 上限：每秒最多比平均高 50%，场景切换时也不会一下子塞满网络
         let bytes = CFNumber::new_i64(bps as i64 * 3 / 2 / 8);
         let secs = CFNumber::new_f64(1.0);
         let limits =
             objc2_core_foundation::CFArray::<CFNumber>::from_retained_objects(&[bytes, secs]);
-        unsafe {
-            if let Err(e) = self.set(
-                kVTCompressionPropertyKey_AverageBitRate,
-                &CFNumber::new_i32(bps),
-            ) {
-                tracing::warn!("{e:#}");
-            }
+        let set_avg = || unsafe { self.set(kVTCompressionPropertyKey_AverageBitRate, &CFNumber::new_i32(bps)) };
+        let set_lim = || unsafe {
             // 有的编码器（例如低延迟模式）不支持上限，忽略即可
             if let Err(e) = self.set(kVTCompressionPropertyKey_DataRateLimits, &limits) {
                 tracing::debug!("{e:#}");
             }
+        };
+        let r = if kbps > prev {
+            set_lim();
+            set_avg()
+        } else {
+            let res = set_avg();
+            if res.is_ok() {
+                set_lim();
+            }
+            res
+        };
+        if let Err(e) = r {
+            tracing::warn!(kbps, encoder = %self.info.name, "dynamic bitrate update failed: {e:#}");
+            return false;
         }
+        self.kbps = kbps;
+        true
     }
 
     fn encode(&mut self, bgra: &[u8], force_key: bool) -> Result<Option<EncodedFrame>> {

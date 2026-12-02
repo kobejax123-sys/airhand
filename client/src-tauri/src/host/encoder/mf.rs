@@ -498,6 +498,8 @@ pub struct MfEncoder {
     provides_samples: bool,
     out_size: u32,
     kbps: u32,
+    has_max_bitrate: bool,
+    dynamic_bitrate: bool,
     fps: u8,
     epoch: Instant,
     /// GPU 零拷贝（编码器关掉之后才释放，见 Drop）
@@ -611,6 +613,7 @@ impl MfEncoder {
             let codec_api: Option<ICodecAPI> = transform.cast().ok();
             let bps = kbps.saturating_mul(1000);
             let mut ltr_slots = 0;
+            let mut has_max_bitrate = false;
             if let Some(api) = &codec_api {
                 let set = |k: &GUID, v: VARIANT| api.SetValue(k, &v).is_ok();
                 set(&CODECAPI_AVLowLatencyMode, VARIANT::from(true));
@@ -624,7 +627,7 @@ impl MfEncoder {
                     );
                 }
                 set(&CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(bps));
-                set(
+                has_max_bitrate = set(
                     &CODECAPI_AVEncCommonMaxBitRate,
                     VARIANT::from(bps.saturating_mul(3) / 2),
                 );
@@ -723,6 +726,8 @@ impl MfEncoder {
                 provides_samples,
                 out_size: osi.cbSize.max(w * h * 3 / 2),
                 kbps,
+                has_max_bitrate,
+                dynamic_bitrate: true,
                 fps,
                 epoch: Instant::now(),
                 gpu,
@@ -1062,21 +1067,42 @@ impl VideoEncoder for MfEncoder {
         self.next_ltr = ctl;
     }
 
-    fn set_bitrate(&mut self, kbps: u32) {
+    fn set_bitrate(&mut self, kbps: u32) -> bool {
         if kbps == self.kbps {
-            return;
+            return true;
         }
-        self.kbps = kbps;
-        if let Some(api) = &self.codec_api {
-            let bps = kbps.saturating_mul(1000);
-            unsafe {
-                let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(bps));
-                let _ = api.SetValue(
-                    &CODECAPI_AVEncCommonMaxBitRate,
-                    &VARIANT::from(bps.saturating_mul(3) / 2),
-                );
+        if !self.dynamic_bitrate {
+            return false;
+        }
+        let Some(api) = &self.codec_api else {
+            self.dynamic_bitrate = false;
+            return false;
+        };
+        let bps = kbps.saturating_mul(1000);
+        let max_bps = bps.saturating_mul(3) / 2;
+        let set = |k: &GUID, label: &str, v: u32| {
+            if let Err(e) = unsafe { api.SetValue(k, &VARIANT::from(v)) } {
+                tracing::warn!(kbps, encoder = %self.info.name, "dynamic {label} update failed: {e:#}");
+                false
+            } else {
+                true
             }
+        };
+        // 调高码率时先提峰值再提平均，调低时先降平均再降峰值，避免驱动校验 Mean <= Max 报错
+        let ok = if kbps > self.kbps {
+            (!self.has_max_bitrate || set(&CODECAPI_AVEncCommonMaxBitRate, "MaxBitRate", max_bps))
+                && set(&CODECAPI_AVEncCommonMeanBitRate, "MeanBitRate", bps)
+        } else {
+            set(&CODECAPI_AVEncCommonMeanBitRate, "MeanBitRate", bps)
+                && (!self.has_max_bitrate
+                    || set(&CODECAPI_AVEncCommonMaxBitRate, "MaxBitRate", max_bps))
+        };
+        if ok {
+            self.kbps = kbps;
+        } else {
+            self.dynamic_bitrate = false;
         }
+        ok
     }
 
     fn set_fps(&mut self, fps: u8) {

@@ -105,25 +105,66 @@ impl VideoEncoder for OpenH264Encoder {
         &self.info
     }
 
-    fn set_bitrate(&mut self, kbps: u32) {
+    fn set_bitrate(&mut self, kbps: u32) -> bool {
         if kbps == self.kbps {
-            return;
+            return true;
         }
-        self.kbps = kbps;
-        let mut info = openh264_sys2::SBitrateInfo {
+        let bps = kbps.saturating_mul(1000).min(i32::MAX as u32) as i32;
+        let max_bps = kbps
+            .saturating_mul(1500)
+            .min(i32::MAX as u32) as i32;
+        let mut target_all = openh264_sys2::SBitrateInfo {
             iLayer: openh264_sys2::SPATIAL_LAYER_ALL,
-            iBitrate: kbps.saturating_mul(1000).min(i32::MAX as u32) as i32,
+            iBitrate: bps,
         };
-        unsafe {
+        let mut max_all = openh264_sys2::SBitrateInfo {
+            iLayer: openh264_sys2::SPATIAL_LAYER_ALL,
+            iBitrate: max_bps,
+        };
+        let mut max_layer0 = openh264_sys2::SBitrateInfo {
+            iLayer: openh264_sys2::SPATIAL_LAYER_0,
+            iBitrate: max_bps,
+        };
+        // OpenH264 仅凭 SPATIAL_LAYER_ALL 不会改写第 0 层的 iMaxSpatialBitrate，需同步更新 SPATIAL_LAYER_0；
+        // 且校验 Bitrate <= MaxSpatialBitrate，因此调高先扩上限、调低先降目标。
+        let (r1, r2, r3) = unsafe {
             let api = self.enc.raw_api();
-            api.set_option(
-                openh264_sys2::ENCODER_OPTION_BITRATE,
-                (&raw mut info).cast(),
-            );
-            api.set_option(
-                openh264_sys2::ENCODER_OPTION_MAX_BITRATE,
-                (&raw mut info).cast(),
-            );
+            if kbps > self.kbps {
+                let r1 = api.set_option(
+                    openh264_sys2::ENCODER_OPTION_MAX_BITRATE,
+                    (&raw mut max_all).cast(),
+                );
+                let r2 = api.set_option(
+                    openh264_sys2::ENCODER_OPTION_MAX_BITRATE,
+                    (&raw mut max_layer0).cast(),
+                );
+                let r3 = api.set_option(
+                    openh264_sys2::ENCODER_OPTION_BITRATE,
+                    (&raw mut target_all).cast(),
+                );
+                (r1, r2, r3)
+            } else {
+                let r1 = api.set_option(
+                    openh264_sys2::ENCODER_OPTION_BITRATE,
+                    (&raw mut target_all).cast(),
+                );
+                let r2 = api.set_option(
+                    openh264_sys2::ENCODER_OPTION_MAX_BITRATE,
+                    (&raw mut max_layer0).cast(),
+                );
+                let r3 = api.set_option(
+                    openh264_sys2::ENCODER_OPTION_MAX_BITRATE,
+                    (&raw mut max_all).cast(),
+                );
+                (r1, r2, r3)
+            }
+        };
+        if r1 == 0 && r2 == 0 && r3 == 0 {
+            self.kbps = kbps;
+            true
+        } else {
+            tracing::warn!(kbps, r1, r2, r3, "OpenH264 dynamic bitrate update failed");
+            false
         }
     }
 

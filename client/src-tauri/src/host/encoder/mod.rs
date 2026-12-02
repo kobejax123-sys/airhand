@@ -126,8 +126,8 @@ pub use airhand_link::refs::LtrReport;
 
 pub trait VideoEncoder {
     fn info(&self) -> &EncoderInfo;
-    /// 运行时调整码率（不重建编码器、不产生关键帧）。
-    fn set_bitrate(&mut self, kbps: u32);
+    /// 运行时调整码率（不重建编码器、不产生关键帧）。返回 false 表示编码器拒绝热更新，需重建才能生效。
+    fn set_bitrate(&mut self, kbps: u32) -> bool;
     /// 运行时调整期望帧率（不重建编码器）。
     fn set_fps(&mut self, _fps: u8) {}
     /// 能控制几个长期参考帧的槽位（0：不能，丢了帧只能编关键帧，见 `airhand_link::refs`）
@@ -377,8 +377,8 @@ impl Encoder {
         self.gpu_fallback
     }
 
-    pub fn set_bitrate(&mut self, kbps: u32) {
-        self.inner.set_bitrate(kbps);
+    pub fn set_bitrate(&mut self, kbps: u32) -> bool {
+        self.inner.set_bitrate(kbps)
     }
 
     pub fn set_fps(&mut self, fps: u8) {
@@ -513,8 +513,16 @@ mod tests {
                 assert!(!f.data.is_empty());
             }
         }
-        enc.set_bitrate(1000);
+        let lowered = enc.set_bitrate(1000);
+        if !enc.info().hardware {
+            assert!(lowered, "{codec:?} lowering bitrate failed");
+        }
         let _ = enc.encode(&frame, true).unwrap();
+        let raised = enc.set_bitrate(6000);
+        if !enc.info().hardware {
+            assert!(raised, "{codec:?} raising bitrate failed");
+        }
+        let _ = enc.encode(&frame, false).unwrap();
         assert!(got_key, "{codec:?} 没有产生关键帧");
         Some(enc.info().name.clone())
     }
