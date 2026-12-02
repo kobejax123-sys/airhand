@@ -459,9 +459,13 @@ export interface Backend {
   saveDevices(devices: SavedDevice[]): Promise<void>;
   /**
    * 剪贴板里的文件（见 files.ts）。这里复制的文件（粘贴到画面上、拖到画面上的）公告给被控端，它粘贴时才来取
-   * （由 `files` 读）；桌面版的本机剪贴板由 Rust 端自己同步，只有拖放走这里
+   * （由 `files` 读）；桌面版的本机剪贴板由 Rust 端自己同步
    */
-  offerFiles(sid: number, files: LocalFiles): Promise<void>;
+  offerFiles(sid: number, files: LocalFiles, waitReady?: boolean): Promise<OfferFilesResult>;
+  /** 桌面端拖放的本机文件路径：直接由 Rust 端按需读盘公告给被控端（仅桌面版） */
+  offerLocalFiles?(sid: number, paths: string[], waitReady?: boolean): Promise<OfferFilesResult>;
+  /** 桌面端窗口原生文件拖放事件（主窗口和弹出窗口统一经此转发，坐标为 CSS 逻辑像素） */
+  onFileDrop?(cb: (ev: NativeFileDropEvent) => void): () => void;
   /** 被控端复制的文件（clipboardFiles 事件）：列出目录 */
   remoteList(sid: number, clip: number, path: string[], recursive: boolean): Promise<FileEntry[]>;
   /** 被控端复制的文件：从 offset 开始最多读 len 字节（`file` 是这边选的编号，一个文件一个；读完了 remoteClose） */
@@ -480,6 +484,21 @@ export interface Backend {
   readonly frame: WindowFrame | null;
   /** 改中转服务器的设置（只有桌面版） */
   readonly serverSettings?: ServerSettings;
+}
+
+/** 文件公告结果：offered 表示已公告，ready 表示对端在超时内确认已写入剪贴板 */
+export interface OfferFilesResult {
+  offered: boolean;
+  ready: boolean;
+}
+
+/** 桌面端原生拖放事件（src-tauri 转发） */
+export interface NativeFileDropEvent {
+  window: string;
+  kind: "enter" | "over" | "drop" | "leave";
+  x?: number;
+  y?: number;
+  paths?: string[];
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */

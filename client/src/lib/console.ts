@@ -436,10 +436,30 @@ export class ConsoleLink {
 
   // ───────────────────────── 剪贴板里的文件（见 files.ts） ─────────────────────────
 
-  async offerFiles(sid: number, files: LocalFiles): Promise<void> {
+  async offerFiles(sid: number, files: LocalFiles, waitReady = false): Promise<{ offered: boolean; ready: boolean }> {
     this.local.push(files);
     while (this.local.length > KEEP_LOCAL) this.local.shift();
-    await this.call<void>("offerFiles", { sid, items: files.items() });
+    const res = await this.call<{ offered?: boolean; ready?: boolean } | null>("offerFiles", {
+      sid,
+      items: files.items(),
+      ...(waitReady ? { waitReady: true } : {}),
+    });
+    if (res && typeof res === "object") {
+      return { offered: res.offered === true, ready: res.ready === true };
+    }
+    return { offered: true, ready: false };
+  }
+
+  async offerLocalFiles(sid: number, paths: string[], waitReady = false): Promise<{ offered: boolean; ready: boolean }> {
+    const res = await this.call<{ offered?: boolean; ready?: boolean } | null>("offerLocalFiles", {
+      sid,
+      paths,
+      ...(waitReady ? { waitReady: true } : {}),
+    });
+    if (res && typeof res === "object") {
+      return { offered: res.offered === true, ready: res.ready === true };
+    }
+    return { offered: false, ready: false };
   }
 
   async remoteList(sid: number, clip: number, path: string[], recursive: boolean): Promise<FileEntry[]> {

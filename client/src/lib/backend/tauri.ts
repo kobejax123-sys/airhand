@@ -6,7 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { Backend, LogLevel, PopoutFrames, SavedDevice, ServerConfig, ServerSettings, WindowFrame } from "../api";
+import type { Backend, LogLevel, NativeFileDropEvent, PopoutFrames, SavedDevice, ServerConfig, ServerSettings, WindowFrame } from "../api";
 import { ConsoleLink } from "../console";
 import type { EnhanceLevel } from "../enhance";
 import type { Lang } from "../i18n";
@@ -111,6 +111,10 @@ class DesktopConsole extends ConsoleLink implements Backend {
 
   onLogLevelChanged(cb: (level: LogLevel) => void) {
     return unlistenLater(listen<LogLevel>("log-level-changed", (e) => cb(e.payload)));
+  }
+
+  onFileDrop(cb: (ev: NativeFileDropEvent) => void) {
+    return unlistenLater(listen<NativeFileDropEvent>("file-drop", (e) => cb(e.payload)));
   }
 
   // 不直接用 setFullscreen：无边框窗口全屏时还要停用拖动边缘改大小（见 src-tauri/src/fullscreen.rs）

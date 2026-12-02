@@ -50,7 +50,10 @@ use airhand_link::secure::Identity;
 use airhand_link::{Problem, ServerState};
 use serde::Serialize;
 use tauri::webview::{PermissionKind, PermissionResponse};
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    AppHandle, DragDropEvent, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, Window,
+    WindowEvent,
+};
 use tracing::{info, warn};
 
 use host::{HostCmd, HostCode, HostService};
@@ -302,7 +305,6 @@ fn open_console(app: &AppHandle) {
             .min_inner_size(820.0, 560.0)
             .center()
             .incognito(true)
-            .disable_drag_drop_handler()
             .background_color(bg)
             .theme(Some(win_theme));
         // 无边框：标题栏就是控制台顶部的标签栏（拖动、双击最大化、窗口按钮都由界面处理）。
@@ -329,6 +331,101 @@ fn open_console(app: &AppHandle) {
 
 fn console_title() -> String {
     tr!("Airhand 控制台", "Airhand Console")
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FileDropPayload<'a> {
+    window: &'a str,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    y: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paths: Option<Vec<String>>,
+}
+
+/// 把主窗口或弹出窗口收到的原生文件拖放事件转成 CSS 逻辑像素坐标发给控制台前端
+fn emit_drag_drop(window: &Window, ev: &DragDropEvent) {
+    let label = window.label();
+    if label != CONSOLE && !popout::is_popout(label) {
+        return;
+    }
+    let to_css = |pos: &tauri::PhysicalPosition<f64>| -> (f64, f64) {
+        #[cfg(windows)]
+        {
+            let scale = window
+                .scale_factor()
+                .ok()
+                .filter(|&s| s > 0.0)
+                .unwrap_or(1.0);
+            (pos.x / scale, pos.y / scale)
+        }
+        #[cfg(not(windows))]
+        {
+            // macOS (AppKit) 与 Linux (GTK) 的 wry 拖放坐标本身就是逻辑像素
+            (pos.x, pos.y)
+        }
+    };
+    let payload = match ev {
+        DragDropEvent::Enter { paths, position } => {
+            if paths.is_empty() {
+                return;
+            }
+            let (x, y) = to_css(position);
+            FileDropPayload {
+                window: label,
+                kind: "enter",
+                x: Some(x),
+                y: Some(y),
+                paths: None,
+            }
+        }
+        DragDropEvent::Over { position } => {
+            let (x, y) = to_css(position);
+            FileDropPayload {
+                window: label,
+                kind: "over",
+                x: Some(x),
+                y: Some(y),
+                paths: None,
+            }
+        }
+        DragDropEvent::Drop { paths, position } => {
+            let list: Vec<String> = paths
+                .iter()
+                .filter_map(|p| p.to_str().map(str::to_owned))
+                .collect();
+            if list.is_empty() {
+                FileDropPayload {
+                    window: label,
+                    kind: "leave",
+                    x: None,
+                    y: None,
+                    paths: None,
+                }
+            } else {
+                let (x, y) = to_css(position);
+                FileDropPayload {
+                    window: label,
+                    kind: "drop",
+                    x: Some(x),
+                    y: Some(y),
+                    paths: Some(list),
+                }
+            }
+        }
+        DragDropEvent::Leave => FileDropPayload {
+            window: label,
+            kind: "leave",
+            x: None,
+            y: None,
+            paths: None,
+        },
+        _ => return,
+    };
+    let _ = window.app_handle().emit_to(CONSOLE, "file-drop", payload);
 }
 
 static CURRENT_THEME: AtomicU8 = AtomicU8::new(0);
@@ -1083,10 +1180,12 @@ pub fn run() {
             });
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if window.label() == CONSOLE && matches!(event, WindowEvent::Destroyed) {
+        .on_window_event(|window, event| match event {
+            WindowEvent::Destroyed if window.label() == CONSOLE => {
                 on_console_destroyed(window.app_handle());
             }
+            WindowEvent::DragDrop(ev) => emit_drag_drop(window, ev),
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("can't initialize Tauri");

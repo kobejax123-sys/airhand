@@ -1143,6 +1143,24 @@ export class RemoteSession {
     return hit ? { x: hit.x, y: hit.y, stream: i } : { x: 0, y: 0, stream: Math.max(0, i) };
   }
 
+  /** 判断主窗口 CSS 坐标是否落在某路远程画面内部，命中时返回对应归一化坐标（供文件拖放定位） */
+  hitMain(x: number, y: number): { x: number; y: number; stream: number } | null {
+    for (const i of this.mainStreams) {
+      const c = this.canvases[i];
+      const hit = c ? hitCanvasRect(c.getBoundingClientRect(), x, y) : null;
+      if (hit) return { x: hit.x, y: hit.y, stream: i };
+    }
+    return null;
+  }
+
+  /** 判断弹出窗口 CSS 坐标是否落在其远程画面内部 */
+  hitPopout(popout: Popout, x: number, y: number): { x: number; y: number; stream: number } | null {
+    const i = this.canvasHome.indexOf(popout);
+    const c = this.canvases[i];
+    const hit = c ? hitCanvasRect(c.getBoundingClientRect(), x, y) : null;
+    return hit ? { x: hit.x, y: hit.y, stream: i } : null;
+  }
+
   /**
    * 想看的显示器（第 i 项是第 i 路）：只看一个时是选的那个，再加上弹出去的；都看时它在第 0 路（切换时这一路不用重建），
    * 接着是别的。对方的路数不够时先保证选的那个和弹出去的
@@ -1526,6 +1544,11 @@ export class RemoteSession {
 
   // ───────────────────────── 剪贴板里的文件（见 files.ts） ─────────────────────────
 
+  /** 被控端是否支持将文件放进系统剪贴板后直接用 Ctrl+V 自动粘贴（Windows / Linux） */
+  get canAutoPaste(): boolean {
+    return this.hostPlatform === "windows" || this.hostPlatform === "linux";
+  }
+
   /**
    * 这里复制的文件（粘贴、拖到画面上的）：公告给对方，它粘贴时才来取。剪贴板同步关着、还没连上时不发。
    * 返回公告了没有
@@ -1539,6 +1562,53 @@ export class RemoteSession {
       this.emit();
     });
     return true;
+  }
+
+  /**
+   * 拖拽文件到画面上松手：公告给被控端，若对方支持剪贴板粘贴（Windows / Linux）且落点在画面内，
+   * 等对方放进剪贴板后点击落点聚焦并自动发送 Ctrl+V 粘贴。
+   */
+  async dropFiles(
+    files: LocalFiles | string[],
+    target: { x: number; y: number; stream: number } | null,
+  ): Promise<"pasted" | "offered" | "none"> {
+    const sid = this.sid;
+    if (sid === null || !this.clipboardSync) return "none";
+    const wantAutoPaste = target !== null && this.canAutoPaste;
+    let res: { offered: boolean; ready: boolean };
+    try {
+      if (Array.isArray(files)) {
+        if (files.length === 0 || !api.offerLocalFiles) return "none";
+        res = await api.offerLocalFiles(sid, files, wantAutoPaste);
+      } else {
+        res = await api.offerFiles(sid, files, wantAutoPaste);
+      }
+    } catch (e) {
+      this.notice = { kind: "filesUnsupported" };
+      console.warn("can't offer the dropped files", e);
+      this.emit();
+      return "none";
+    }
+    if (!res.offered || this.disposed || this.sid !== sid) return "none";
+    // 只有对方确认文件已写入系统剪贴板（ready）时才点击并发送 Ctrl+V，避免旧版或超时时误粘贴对方原有剪贴板
+    if (!wantAutoPaste || !res.ready || !target) return "offered";
+    const move: InputEvent = target.stream
+      ? { type: "mouseMove", x: target.x, y: target.y, stream: target.stream }
+      : { type: "mouseMove", x: target.x, y: target.y };
+    this.enqueue(
+      [
+        move,
+        { type: "mouseButton", button: "left", down: true },
+        { type: "mouseButton", button: "left", down: false },
+      ],
+      true,
+    );
+    setTimeout(() => {
+      if (!this.disposed && this.sid === sid) {
+        this.sendCombo(["ControlLeft", "KeyV"]);
+      }
+    }, 80);
+    return "pasted";
   }
 
   /** 把对方复制的文件（remoteFiles）取下来 */
@@ -1635,6 +1705,17 @@ export class RemoteSession {
   focus() { this.input.focus(); }
   private releaseAll() { this.input.releaseAll(); }
   private enqueue(events: InputEvent[], urgent: boolean) { this.input.enqueue(events, urgent); }
+}
+
+/** 严格判断 CSS 坐标是否落在某个 canvas 矩形内部（不含外侧和缝隙），命中返回 0..1 归一化坐标 */
+function hitCanvasRect(
+  r: { left: number; top: number; width: number; height: number },
+  x: number,
+  y: number,
+): { x: number; y: number } | null {
+  if (r.width <= 0 || r.height <= 0) return null;
+  if (x < r.left || x > r.left + r.width || y < r.top || y > r.top + r.height) return null;
+  return { x: (x - r.left) / r.width, y: (y - r.top) / r.height };
 }
 
 /** 放在单独窗口里的一个显示器（见 popout.ts） */

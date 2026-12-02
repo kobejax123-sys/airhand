@@ -164,8 +164,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
   const [toast, setToast] = useState<string | null>(null);
-  /** 正在往画面上拖文件 */
-  const [dropping, setDropping] = useState(false);
   // 对方要求配对码、或者对方的身份变了（要重新配对）时输入的配对码
   const [pairing, setPairing] = useState("");
   const needsPairing =
@@ -188,6 +186,22 @@ export function SessionView({ s }: { s: RemoteSession }) {
     const t = window.setTimeout(() => setToast(null), 2400);
     return () => clearTimeout(t);
   }, [toast]);
+
+  // 桌面版：接收 Rust 转发的主窗口原生拖放事件（支持大文件与文件夹，松手后自动粘贴到落点）
+  useEffect(() => {
+    if (!api.onFileDrop) return;
+    return api.onFileDrop((ev) => {
+      if (ev.window !== "main" || ev.kind !== "drop") return;
+      if (s.state !== "live" || !s.clipboardSync || !ev.paths?.length) return;
+      if (ev.x === undefined || ev.y === undefined) return;
+      const target = s.hitMain(ev.x, ev.y);
+      if (!target) return;
+      s.focus();
+      void s.dropFiles(ev.paths, target).then((res) => {
+        if (res === "offered") setToast(t("session.filesOffered"));
+      });
+    });
+  }, [s]);
 
   // 第一次锁定鼠标时（自动模式里被控端隐藏光标、进入游戏模式）提示怎么放开：
   // 全屏时 Esc 发给了对方，指针也碰不到顶端叫出工具栏
@@ -642,27 +656,28 @@ export function SessionView({ s }: { s: RemoteSession }) {
       </header>
 
       <div
-        className={`stage ${dropping ? "dropping" : ""}`}
-        // 拖到画面上的文件（文件夹也行）：放进对方的剪贴板，在对方那里粘贴（见 files.ts）。桌面版的窗口里拖放由 Tauri 接管
+        className="stage"
+        // 拖到画面上的文件（文件夹也行）：放进对方的剪贴板，松手后自动粘贴到落点（见 session.ts）。桌面版由 Tauri 转发
         onDragOver={(e) => {
-          if (api.kind !== "web" || !live || !e.dataTransfer.types.includes("Files")) return;
+          if (api.kind !== "web" || !live || !s.clipboardSync || !e.dataTransfer.types.includes("Files")) return;
+          if (!s.hitMain(e.clientX, e.clientY)) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = "copy";
-          if (!dropping) setDropping(true);
-        }}
-        onDragLeave={(e) => {
-          if (e.currentTarget === e.target) setDropping(false);
         }}
         onDrop={(e) => {
-          if (api.kind !== "web" || !live) return;
+          if (api.kind !== "web" || !live || !s.clipboardSync) return;
+          const target = s.hitMain(e.clientX, e.clientY);
+          if (!target) return;
           e.preventDefault();
-          setDropping(false);
           const files = LocalFiles.fromDataTransfer(e.dataTransfer);
-          if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
+          if (!files) return;
+          s.focus();
+          void s.dropFiles(files, target).then((res) => {
+            if (res === "offered") setToast(t("session.filesOffered"));
+          });
         }}
       >
         <CanvasHost s={s} interactive={s.state === "live"} />
-        {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
 
         {s.state !== "live" && (
           <div className="stage-overlay">

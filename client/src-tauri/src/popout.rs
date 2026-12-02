@@ -45,7 +45,6 @@ pub fn on_new_window(
         .title("Airhand")
         .min_inner_size(480.0, 300.0)
         .visible(false)
-        .disable_drag_drop_handler()
         .background_color(Color(5, 6, 10, 255))
         .theme(Some(tauri::Theme::Dark))
         // 标题由界面写在网页的 <title> 里（哪台电脑的第几个显示器，跟着界面语言）
@@ -88,9 +87,14 @@ fn label_of(url: &Url) -> Option<String> {
     ok.then(|| label.to_owned())
 }
 
+/// 界面给的 label 是不是弹出窗口
+pub fn is_popout(label: &str) -> bool {
+    label.starts_with(PREFIX)
+}
+
 /// 界面给的 label 对应的弹出窗口（不是弹出窗口的 label 一律当作没有：这些命令不能拿来操作控制台）
 pub fn window(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
-    if !label.starts_with(PREFIX) {
+    if !is_popout(label) {
         return None;
     }
     app.get_webview_window(label)

@@ -197,14 +197,14 @@ const en: Record<MsgKey, Msg> = {
     "Text copied on the remote computer is copied here. Text copied here is sent when you come back to this page (allow clipboard access when the browser asks)",
   "session.clipType": "Type clipboard as keystrokes",
   "session.clipTypeHint": "For login boxes and other places that block pasting",
-  "session.clipFilesHint": "Copied files paste over too: they're transferred when pasted (folders as well)",
+  "session.clipFilesHint":
+    "Copied files paste over too (transferred when pasted), or drag them onto the screen to paste automatically (folders as well)",
   "session.clipFilesHintWeb":
-    "Files copied here: paste them on the remote screen or drag them onto it (folders can only be dragged), then paste over there. Files copied on the remote computer can be downloaded",
+    "Files copied here: paste them on the remote screen or drag them onto it to paste automatically (folders can only be dragged). Files copied on the remote computer can be downloaded",
   "session.remoteFiles": (p) => `The remote computer copied ${p.n} ${plural(p.n, "item", "items")}: ${p.names}`,
   "session.download": "Download",
   "session.downloading": "Downloading {pct}%",
   "session.filesOffered": "Put on the remote clipboard: paste over there",
-  "session.dropFiles": "Drop to put on the remote clipboard",
   "session.sound": "Sound",
   "session.soundMuted": "Sound (muted)",
   "session.playSound": "Play remote sound",

@@ -719,6 +719,29 @@ impl ControllerService {
         Ok(())
     }
 
+    /// 公告文件并等待被控端确认放进剪贴板（最多 `wait`）；供拖拽松手自动粘贴使用。
+    /// 返回 `(offered, ready)`：`offered` 表示是否有有效文件被公告，`ready` 表示对方在超时内确认已放进剪贴板
+    pub async fn offer_files_and_wait(
+        &self,
+        sid: u32,
+        provider: Arc<dyn Provider>,
+        wait: Duration,
+    ) -> Result<(bool, bool), Problem> {
+        let files = {
+            let sessions = self.inner.sessions.lock().unwrap();
+            let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+            if s.files.offer(provider).is_none() {
+                return Ok((false, false));
+            }
+            s.files.clone()
+        };
+        let ready = files.await_ready(wait).await;
+        if !ready {
+            debug!("the host didn't confirm the offered files in time");
+        }
+        Ok((true, ready))
+    }
+
     /// 被控端剪贴板里最新的文件（网页版、Android：界面收到 [`SessionEvent::ClipboardFiles`] 之后从这里取）。
     /// 编号不是 `clip` 的（已经被新的取代了）不给
     pub fn remote_files(&self, sid: u32, clip: u32) -> Result<RemoteOffer, Problem> {

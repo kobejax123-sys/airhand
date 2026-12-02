@@ -44,6 +44,7 @@
 //!
 //! 控制台收到画面后发确认（累积确认，连着到的几帧只确认最后一帧），被控端的在途帧控制因此把这一段也算进去。
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -62,7 +63,7 @@ use crate::controller::{
     ClipboardSync, Command, ConnectOptions, ControllerService, Frontend, HostOnline, SessionEvent,
     SessionUi, UiClosed,
 };
-use crate::files::{Provider, RemoteFile};
+use crate::files::{LocalFs, Provider, RemoteFile};
 use crate::net::Report;
 use crate::secure::Identity;
 use crate::{LinkConfig, Problem, ServerState};
@@ -96,6 +97,8 @@ const NO_ERROR: u32 = u32::MAX;
 const FILE_CHUNK: u32 = 1 << 20;
 /// 等控制台回答（列目录、一块数据）最多这么久
 const FILE_WAIT: Duration = Duration::from_secs(60);
+/// 拖拽自动粘贴时，等被控端确认已把文件放进剪贴板最多这么久
+const OFFER_READY_WAIT: Duration = Duration::from_secs(2);
 
 /// WebSocket 的一条消息。两边用的 WebSocket 库不同，各自和它互相转换
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,6 +205,15 @@ pub enum Call {
     OfferFiles {
         sid: u32,
         items: Vec<FileEntry>,
+        #[serde(default)]
+        wait_ready: bool,
+    },
+    /// 桌面端拖拽的本机磁盘路径：由服务直接经 `LocalFs` 按需读取并公告给被控端（网页版禁用）
+    OfferLocalFiles {
+        sid: u32,
+        paths: Vec<PathBuf>,
+        #[serde(default)]
+        wait_ready: bool,
     },
     /// 回答服务的 `fileList`
     FileListed {
@@ -695,15 +707,70 @@ impl Console {
                 return;
             }
             Call::Ping => Ok(Value::Null),
-            Call::OfferFiles { sid, items } => {
-                let files = ConsoleFiles {
+            Call::OfferFiles {
+                sid,
+                items,
+                wait_ready,
+            } => {
+                let files = Arc::new(ConsoleFiles {
                     link: self.local.clone(),
                     items,
                     known: Mutex::default(),
-                };
-                self.svc
-                    .offer_files(sid, Arc::new(files))
-                    .map(|()| Value::Null)
+                });
+                if wait_ready {
+                    while self.tasks.try_join_next().is_some() {}
+                    let (svc, out) = (self.svc.clone(), self.out.clone());
+                    self.tasks.spawn(async move {
+                        let r = svc
+                            .offer_files_and_wait(sid, files, OFFER_READY_WAIT)
+                            .await
+                            .map(|(offered, ready)| {
+                                serde_json::json!({ "offered": offered, "ready": ready })
+                            });
+                        out.reply(req.id, r);
+                    });
+                    return;
+                }
+                self.svc.offer_files(sid, files).map(|()| Value::Null)
+            }
+            Call::OfferLocalFiles {
+                sid,
+                paths,
+                wait_ready,
+            } => {
+                if self.clipboard.is_none() {
+                    Err(Problem::failed("local files are not allowed"))
+                } else if paths.is_empty() {
+                    Ok(serde_json::json!({ "offered": false, "ready": false }))
+                } else {
+                    while self.tasks.try_join_next().is_some() {}
+                    let (svc, out) = (self.svc.clone(), self.out.clone());
+                    self.tasks.spawn(async move {
+                        let res = async move {
+                            let fs = tokio::task::spawn_blocking(move || LocalFs::new(&paths))
+                                .await
+                                .map_err(Problem::failed)?;
+                            if fs.is_empty() {
+                                return Ok(serde_json::json!({ "offered": false, "ready": false }));
+                            }
+                            let provider = Arc::new(fs);
+                            if wait_ready {
+                                svc.offer_files_and_wait(sid, provider, OFFER_READY_WAIT)
+                                    .await
+                                    .map(|(offered, ready)| {
+                                        serde_json::json!({ "offered": offered, "ready": ready })
+                                    })
+                            } else {
+                                svc.offer_files(sid, provider).map(
+                                    |()| serde_json::json!({ "offered": true, "ready": false }),
+                                )
+                            }
+                        }
+                        .await;
+                        out.reply(req.id, res);
+                    });
+                    return;
+                }
             }
             Call::FileListed {
                 req: r,
@@ -1269,6 +1336,45 @@ mod tests {
         assert_eq!(reply["err"]["kind"], json!("notConnected"));
         assert_eq!(MADE.load(Ordering::SeqCst), 1);
         assert_eq!(HELD.load(Ordering::SeqCst), 0);
+        to_service.send(WsMessage::Close).unwrap();
+        served.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn browser_console_rejects_local_files() {
+        let (to_console, mut from_service) = mpsc::unbounded_channel();
+        let (to_service, from_console) = mpsc::unbounded_channel();
+        let pipe = Pipe {
+            rx: from_console,
+            tx: to_console,
+        };
+        let link = Arc::new(LinkConfig::new("127.0.0.1:9", "", "test", "test").unwrap());
+        let setup = Setup {
+            link,
+            identity: Identity::generate(),
+            info: json!({}),
+            report: None,
+            clipboard: None,
+            session: None,
+        };
+        let served = tokio::spawn(serve(pipe, setup));
+        to_service
+            .send(WsMessage::Text(
+                r#"{"id":1,"cmd":"offerLocalFiles","sid":1,"paths":["/etc/hosts"],"waitReady":true}"#
+                    .into(),
+            ))
+            .unwrap();
+        let reply = loop {
+            let WsMessage::Text(t) = from_service.recv().await.unwrap() else {
+                continue;
+            };
+            let m: Value = serde_json::from_str(&t).unwrap();
+            if m["type"] == "reply" {
+                break m;
+            }
+        };
+        assert_eq!(reply["id"], json!(1));
+        assert!(reply["err"].is_object());
         to_service.send(WsMessage::Close).unwrap();
         served.await.unwrap().unwrap();
     }

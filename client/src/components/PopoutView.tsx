@@ -1,8 +1,10 @@
 // 弹出窗口里的界面（对方的一个显示器放在单独的窗口里，见 lib/popout.ts）：主窗口的 React 用 portal 渲染进那个窗口，
 // 事件、状态都和主窗口共用。平时是窗口顶上的一条工具栏；全屏时和主窗口一样悬浮在顶端，鼠标碰到屏幕顶端时出现
 // （useToolbarReveal）。这里只有这个窗口自己的操作：全屏、放回主窗口；画质、声音、键盘这些还在主窗口的工具栏里。
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { api } from "../lib/api";
+import { LocalFiles } from "../lib/files";
 import { t, useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import type { Popout } from "../lib/popout";
@@ -51,6 +53,60 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
   const live = s.state === "live";
   const st = s.stats;
   const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
+  const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!toast) return;
+    const id = window.setTimeout(() => setToast(null), 2400);
+    return () => clearTimeout(id);
+  }, [toast]);
+
+  // 弹出窗口也支持拖拽文件自动粘贴（桌面版走 Tauri 事件，网页版走窗口 DOM 事件）
+  useEffect(() => {
+    if (api.onFileDrop) {
+      return api.onFileDrop((ev) => {
+        if (ev.window !== p.label || ev.kind !== "drop") return;
+        if (s.state !== "live" || !s.clipboardSync || !ev.paths?.length) return;
+        if (ev.x === undefined || ev.y === undefined) return;
+        const target = s.hitPopout(p, ev.x, ev.y);
+        if (!target) return;
+        p.focus();
+        void s.dropFiles(ev.paths, target).then((res) => {
+          if (res === "offered") setToast(t("session.filesOffered"));
+        });
+      });
+    }
+    if (api.kind !== "web") return;
+    const stage = p.doc.querySelector(".stage");
+    if (!stage) return;
+    const onOver = (e: Event) => {
+      const de = e as DragEvent;
+      const dt = de.dataTransfer;
+      if (s.state !== "live" || !s.clipboardSync || !dt || !dt.types.includes("Files")) return;
+      if (!s.hitPopout(p, de.clientX, de.clientY)) return;
+      de.preventDefault();
+      dt.dropEffect = "copy";
+    };
+    const onDrop = (e: Event) => {
+      const de = e as DragEvent;
+      if (s.state !== "live" || !s.clipboardSync || !de.dataTransfer) return;
+      const target = s.hitPopout(p, de.clientX, de.clientY);
+      if (!target) return;
+      de.preventDefault();
+      const files = LocalFiles.fromDataTransfer(de.dataTransfer);
+      if (!files) return;
+      p.focus();
+      void s.dropFiles(files, target).then((res) => {
+        if (res === "offered") setToast(t("session.filesOffered"));
+      });
+    };
+    stage.addEventListener("dragover", onOver);
+    stage.addEventListener("drop", onDrop);
+    return () => {
+      stage.removeEventListener("dragover", onOver);
+      stage.removeEventListener("drop", onDrop);
+    };
+  }, [p, s]);
 
   return (
     <>
@@ -91,6 +147,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         </div>
       )}
       {live && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
+      {toast && <div className="toast">{toast}</div>}
     </>
   );
 }

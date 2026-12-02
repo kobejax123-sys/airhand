@@ -90,7 +90,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     onlineAt: -1, attemptAt: 0, retries: 0, connectedAt: null, dismissedTips: new Set(),
     emit() {}, syncAudio() {}, syncMic() {}, applySyncState() {}, onConnected() { calls.push("connected"); },
   });
-  return { session, calls, timers, store: storeState, formatDuration: sandbox.formatDuration, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
+  return { session, calls, timers, api: sandbox.api, store: storeState, formatDuration: sandbox.formatDuration, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
 }
 
 test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8", () => {
@@ -748,4 +748,67 @@ test("已连接时长在 hello 时开始计时，断开或重连后清零并重�
   // 主动关闭：清零
   s.onEvent({ type: "closed", reason: { kind: "codeChanged" }, retry: false });
   assert.equal(s.connectedAt, null);
+});
+
+test("hitMain 仅在坐标落于远程画面矩形内部时返回归一化坐标", () => {
+  const { session: s } = sessionHarness();
+  Object.assign(s.canvases[0].style, { left: "100px", top: "50px", width: "800px", height: "400px" });
+  assert.equal(s.hitMain(50, 100), null);
+  assert.equal(s.hitMain(200, 20), null);
+  assert.deepEqual(plain(s.hitMain(500, 250)), { x: 0.5, y: 0.5, stream: 0 });
+});
+
+test("dropFiles 在 Windows/Linux 被控端等待就绪后点击落点并自动粘贴，未就绪或 macOS 仅公告不粘贴", async () => {
+  const { session: s, api } = sessionHarness();
+  const batches: any[][] = [];
+  const offeredCalls: any[] = [];
+  s.sid = 9;
+  s.clipboardSync = true;
+  s.hostPlatform = "windows";
+  s.input = { enqueue(events: any[]) { batches.push(plain(events)); } };
+  api.offerLocalFiles = async (sid: number, paths: string[], waitReady: boolean) => {
+    offeredCalls.push({ sid, paths, waitReady });
+    return { offered: true, ready: waitReady };
+  };
+
+  const resWin = await s.dropFiles(["C:\\a.txt"], { x: 0.25, y: 0.5, stream: 0 });
+  assert.equal(resWin, "pasted");
+  assert.deepEqual(offeredCalls, [{ sid: 9, paths: ["C:\\a.txt"], waitReady: true }]);
+  assert.deepEqual(batches, [
+    [
+      { type: "mouseMove", x: 0.25, y: 0.5 },
+      { type: "mouseButton", button: "left", down: true },
+      { type: "mouseButton", button: "left", down: false },
+    ],
+  ]);
+  await new Promise((r) => setTimeout(r, 110));
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches[1], [
+    { type: "key", code: "ControlLeft", down: true },
+    { type: "key", code: "KeyV", down: true },
+    { type: "key", code: "KeyV", down: false },
+    { type: "key", code: "ControlLeft", down: false },
+  ]);
+
+  // 对端超时未确认就绪（如旧版被控端）：退化为仅公告，不点击也不发 Ctrl+V
+  batches.length = 0;
+  offeredCalls.length = 0;
+  api.offerLocalFiles = async (sid: number, paths: string[], waitReady: boolean) => {
+    offeredCalls.push({ sid, paths, waitReady });
+    return { offered: true, ready: false };
+  };
+  const resTimeout = await s.dropFiles(["C:\\a.txt"], { x: 0.25, y: 0.5, stream: 0 });
+  assert.equal(resTimeout, "offered");
+  await new Promise((r) => setTimeout(r, 110));
+  assert.equal(batches.length, 0);
+
+  // macOS 被控端：不自动点击也不发 Ctrl+V
+  batches.length = 0;
+  offeredCalls.length = 0;
+  s.hostPlatform = "mac";
+  const resMac = await s.dropFiles(["/tmp/b.txt"], { x: 0.5, y: 0.5, stream: 0 });
+  assert.equal(resMac, "offered");
+  assert.deepEqual(offeredCalls, [{ sid: 9, paths: ["/tmp/b.txt"], waitReady: false }]);
+  await new Promise((r) => setTimeout(r, 110));
+  assert.equal(batches.length, 0);
 });
