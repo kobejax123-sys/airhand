@@ -25,12 +25,12 @@ interface VideoOptions {
   sync: AvSync;
   requestKeyframe(): void;
   unsupported(codec: Codec): void;
-  recovered(): void;
+  recovered(info?: { codec: Codec; decodeMs: number; width: number; height: number }): void;
   /** 画面的大小（像素）变了 */
   resized(w: number, h: number): void;
   /** 增强（默认用 enhance.ts 的；测试里换掉）：返回画好的 canvas，null 时照原来的方法画 */
   enhance?: (frame: VideoFrame, w: number, h: number, level: EnhanceLevel) => OffscreenCanvas | null;
-  /** 非 H.264 格式收到画面但迟迟未解出第一帧时的自动降级超时（毫秒，默认 3500） */
+  /** 收到画面但迟迟未解出第一帧时的自动回退/降级超时（毫秒，默认 3500） */
   decodeTimeoutMs?: number;
 }
 const MAX_QUEUED = 120;
@@ -88,7 +88,7 @@ export class VideoPlayer {
   }
 
   private armFallback(codec: Codec) {
-    if (codec === "h264" || this.decoded > 0 || this.fallbackTimer !== undefined) return;
+    if (this.decoded > 0 || this.fallbackTimer !== undefined) return;
     const ms = this.options.decodeTimeoutMs ?? DEFAULT_DECODE_TIMEOUT_MS;
     this.fallbackTimer = setTimeout(() => {
       this.fallbackTimer = undefined;
@@ -195,7 +195,7 @@ export class VideoPlayer {
     const active = this.codec ?? v.codec;
     if (
       this.decoded === 0 &&
-      ((active !== "h264" && this.chunks >= 1) || this.chunks >= 10) &&
+      this.chunks >= 1 &&
       performance.now() - this.configuredAt > 2000
     ) {
       this.unsupported(active);
@@ -228,11 +228,12 @@ export class VideoPlayer {
       decoder = new VideoDecoder({
         output: (frame) => {
           if (this.decoder !== decoder) { frame.close(); return; }
-          if (this.decoded++ === 0) {
-            this.clearFallback();
-            this.options.recovered();
-          }
+          const first = this.decoded++ === 0;
+          if (first) this.clearFallback();
           this.draw(frame);
+          if (first) {
+            this.options.recovered({ codec: kind, decodeMs: this.decodeAvg, width: this.frameW, height: this.frameH });
+          }
         },
         error: (e) => {
           console.warn("video decoder error", e);

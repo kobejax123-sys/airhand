@@ -90,6 +90,10 @@ test("连接：先把 ch 绑到画面上再发 connect，回复之后告诉 Work
   // 高频的不带 id；其它的等回复
   void h.link.command({ cmd: "input", sid: 5, events: [{ type: "releaseAll" }] });
   assert.deepEqual(h.sent().at(-1), { cmd: "input", sid: 5, events: [{ type: "releaseAll" }] });
+  h.link.reportDecode({ sid: 5, first: true, codec: "h265", width: 1920, height: 1080, decodeMs: 3.5, elapsedMs: 90 });
+  assert.deepEqual(h.sent().at(-1), {
+    cmd: "videoDecode", sid: 5, first: true, codec: "h265", width: 1920, height: 1080, decodeMs: 3.5, elapsedMs: 90,
+  });
   const keyframe = h.link.command({ cmd: "keyframe", sid: 5 });
   const k = h.sent().at(-1);
   assert.equal(k.cmd, "keyframe");

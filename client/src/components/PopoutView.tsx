@@ -137,11 +137,11 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           <IconPopIn size={17} />
         </button>
       </header>
-      {!live && (
+      {(!live || s.loadingVideo) && (
         <div className="stage-overlay">
           <div className="overlay-card">
             {s.state === "closed" ? <IconWarn size={28} /> : <span className="spinner large" />}
-            <div className="overlay-title">{sessionStateText(s)}</div>
+            <div className="overlay-title">{s.loadingVideo ? t("session.loadingVideo") : sessionStateText(s)}</div>
             {s.state === "closed" && <div className="muted small">{t("session.popoutClosedHint")}</div>}
           </div>
         </div>

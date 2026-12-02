@@ -31,6 +31,13 @@ import type { FromWorker, ToWorker } from "./console-worker";
 import type { Area, EnhanceLevel } from "./enhance";
 import ConsoleWorker from "./console-worker?worker";
 
+export interface DecodedFrameInfo {
+  codec: Codec;
+  decodeMs: number;
+  width: number;
+  height: number;
+}
+
 /** 会话的画面在 Worker 里，它告诉主线程的 */
 export interface ViewOutput {
   /** 第 stream 路画面的大小（像素）变了 */
@@ -39,8 +46,8 @@ export interface ViewOutput {
   cursor(pkt: Uint8Array): void;
   /** 本机实际解不了这种格式 */
   undecodable(codec: Codec): void;
-  /** 解出了画面（之前的解码问题没了） */
-  recovered(): void;
+  /** 解出了画面（之前的解码问题没了 / 首帧已画上画布） */
+  recovered(info?: DecodedFrameInfo): void;
   /** 约每秒一次：平均解码耗时、音画同步 */
   stats(decodeMs: number, sync: AvSyncStats): void;
 }
@@ -254,7 +261,11 @@ export class ConsoleLink {
         this.views.get(m.id)?.undecodable(m.codec);
         return;
       case "recovered":
-        this.views.get(m.id)?.recovered();
+        this.views.get(m.id)?.recovered(
+          m.codec !== undefined && m.decodeMs !== undefined && m.width !== undefined && m.height !== undefined
+            ? { codec: m.codec, decodeMs: m.decodeMs, width: m.width, height: m.height }
+            : undefined,
+        );
         return;
       case "stats":
         this.views.get(m.id)?.stats(m.decodeMs, m.sync);
@@ -500,6 +511,19 @@ export class ConsoleLink {
 
   remoteClose(sid: number, file: number) {
     if (this.connected) this.post({ t: "send", text: JSON.stringify({ cmd: "remoteClose", sid, file }) });
+  }
+
+  /** 控制台上报视频首帧解出与解码耗时给控制端日志 */
+  reportDecode(entry: {
+    sid: number;
+    first: boolean;
+    codec?: Codec;
+    width?: number;
+    height?: number;
+    decodeMs: number;
+    elapsedMs?: number;
+  }) {
+    if (this.connected) this.post({ t: "send", text: JSON.stringify({ cmd: "videoDecode", ...entry }) });
   }
 
   /** 对会话的操作。输入这类高频消息不等回复 */

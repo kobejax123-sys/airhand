@@ -48,7 +48,7 @@ import { ConnectionAttempt } from "./connection-attempt";
 import { RemoteInput } from "./input";
 import type { AvSyncStats } from "./avsync";
 import { bestCodec, codecUsable } from "./codec";
-import type { MediaView } from "./console";
+import type { DecodedFrameInfo, MediaView } from "./console";
 import { RECOVERS, type SessionNotice } from "./messages";
 import { CODEC_LABEL } from "./presets";
 import { store } from "./store";
@@ -216,6 +216,17 @@ export class RemoteSession {
   /** Worker 最近报告的平均解码耗时、音画同步状态（随下一次 stats 事件显示） */
   private decodeMs = 0;
   private videoSync: AvSyncStats = { skewMs: null, videoDelayMs: 0, extraMs: 0 };
+  /** 当前连接是否已实际解出并绘制了第 1 帧画面 */
+  hasFrame = false;
+  private loggedCodec: Codec | null = null;
+  private pendingDecodeLog: {
+    codec: Codec;
+    width: number;
+    height: number;
+    decodeMs: number;
+    elapsedMs?: number;
+  } | null = null;
+  private lastDecodeLogAt = 0;
   private readonly attempt = new ConnectionAttempt();
   private disposed = false;
   private retryTimer: number | undefined;
@@ -312,12 +323,46 @@ export class RemoteSession {
       },
       cursor: (pkt) => this.onCursor(pkt),
       undecodable: (codec) => this.onUndecodable(codec),
-      recovered: () => {
-        if (this.notice?.kind === "h264Undecodable") { this.notice = null; this.emit(); }
+      recovered: (info?: DecodedFrameInfo) => {
+        const hadFrame = this.hasFrame;
+        let changed = false;
+        if (!this.hasFrame) {
+          this.hasFrame = true;
+          changed = true;
+        }
+        if (this.notice?.kind === "h264Undecodable") {
+          this.notice = null;
+          changed = true;
+        }
+        if (info && (!hadFrame || this.loggedCodec !== info.codec)) {
+          this.loggedCodec = info.codec;
+          const now = performance.now();
+          this.lastDecodeLogAt = now;
+          const entry = {
+            codec: info.codec,
+            width: info.width,
+            height: info.height,
+            decodeMs: info.decodeMs,
+            elapsedMs: !hadFrame && this.connectedAt !== null ? Math.round(now - this.connectedAt) : undefined,
+          };
+          if (this.sid !== null) api.reportDecode?.({ sid: this.sid, first: true, ...entry });
+          else this.pendingDecodeLog = entry;
+        }
+        if (changed) this.emit();
       },
       stats: (decodeMs, sync) => {
         this.decodeMs = decodeMs;
         this.videoSync = sync;
+        const now = performance.now();
+        if (this.sid !== null && decodeMs > 0 && now - this.lastDecodeLogAt >= 10_000) {
+          this.lastDecodeLogAt = now;
+          api.reportDecode?.({
+            sid: this.sid,
+            first: false,
+            codec: this.encoder?.codec ?? this.settings.codec,
+            decodeMs,
+          });
+        }
       },
     });
     this.input = this.newInput(this.screen, (x, y) => this.locate(x, y));
@@ -400,6 +445,10 @@ export class RemoteSession {
       if (this.attempt.accepts(gen)) this.onEvent(ev);
     };
     this.hostPlatform = null;
+    this.hasFrame = false;
+    this.loggedCodec = null;
+    this.pendingDecodeLog = null;
+    this.lastDecodeLogAt = 0;
     // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
     this.cursorSlots.clear();
     // 在连接之前清掉旧提示：被控端紧跟在 Hello 后面发的提示可能比 connect 的返回值先到
@@ -456,6 +505,7 @@ export class RemoteSession {
     this.pairing = null;
     this.connectedOnce = true;
     this.sid = info.sid;
+    this.flushDecodeLog(info.sid);
     this.hostName = info.hostName;
     this.hostOs = info.hostOs;
     // 收到对方的 hello 才算开始；
@@ -523,6 +573,8 @@ export class RemoteSession {
     if (this.disposed) return;
     this.sid = null;
     this.connectedAt = null;
+    this.hasFrame = false;
+    this.pendingDecodeLog = null;
     this.syncAudio();
     this.syncMic();
     this.closedReason = reason;
@@ -590,6 +642,8 @@ export class RemoteSession {
     if (this.disposed) return;
     this.retries = 0;
     this.connectedAt = null;
+    this.hasFrame = false;
+    this.pendingDecodeLog = null;
     this.state = "reconnecting";
     this.emit();
     this.retryNow();
@@ -605,6 +659,8 @@ export class RemoteSession {
     if (this.sid !== null) this.command({ cmd: "disconnect", sid: this.sid });
     this.sid = null;
     this.connectedAt = null;
+    this.hasFrame = false;
+    this.pendingDecodeLog = null;
     this.state = "closed";
     this.audio.disable();
     this.syncMic();
@@ -725,6 +781,8 @@ export class RemoteSession {
           // 对方主动断开：不自动重连
           this.sid = null;
           this.connectedAt = null;
+          this.hasFrame = false;
+          this.pendingDecodeLog = null;
           this.syncAudio();
           this.syncMic();
           this.closedReason = ev.reason;
@@ -741,6 +799,13 @@ export class RemoteSession {
 
   // ───────────────────────── 解码 ─────────────────────────
 
+  private flushDecodeLog(sid: number) {
+    const pending = this.pendingDecodeLog;
+    if (!pending) return;
+    this.pendingDecodeLog = null;
+    api.reportDecode?.({ sid, first: true, ...pending });
+  }
+
   /** 对会话的操作（失败了也没关系：会话断了会另外收到 closed） */
   private command(c: Command) {
     void api.command(c).catch(() => {});
@@ -749,6 +814,17 @@ export class RemoteSession {
   /** 音画同步当前是否生效（开关打开且正在播放声音） */
   get syncActive(): boolean {
     return this.syncOn;
+  }
+
+  /** 已收到 Hello 且对方有显示器、尚未出现无法采集错误，但第一帧画面还没解出来 */
+  get loadingVideo(): boolean {
+    return (
+      this.state === "live" &&
+      !this.hasFrame &&
+      this.displays.length > 0 &&
+      this.notice?.kind !== "noDisplays" &&
+      this.notice?.kind !== "captureFailed"
+    );
   }
 
   /**

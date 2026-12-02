@@ -88,6 +88,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     input: { reset() {} },
     cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null,
     onlineAt: -1, attemptAt: 0, retries: 0, connectedAt: null, dismissedTips: new Set(),
+    hasFrame: false, loggedCodec: null, pendingDecodeLog: null, lastDecodeLogAt: 0,
     emit() {}, syncAudio() {}, syncMic() {}, applySyncState() {}, onConnected() { calls.push("connected"); },
   });
   return { session, calls, timers, api: sandbox.api, store: storeState, formatDuration: sandbox.formatDuration, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
@@ -811,4 +812,38 @@ test("dropFiles 在 Windows/Linux 被控端等待就绪后点击落点并自动�
   assert.deepEqual(offeredCalls, [{ sid: 9, paths: ["/tmp/b.txt"], waitReady: false }]);
   await new Promise((r) => setTimeout(r, 110));
   assert.equal(batches.length, 0);
+});
+
+test("loadingVideo 在收到 hello 后等待首帧解出，无显示器时保持关闭", async () => {
+  const { session: s, event, resolve } = sessionHarness();
+  const connecting = s.start();
+  assert.equal(s.loadingVideo, false);
+
+  event({
+    type: "hello",
+    hostname: "peer",
+    os: "Windows",
+    version: "0.4.7",
+    displays: [{ index: 0, name: "Display 1", width: 1920, height: 1080, x: 0, y: 0, primary: true }],
+    current: 0,
+    shown: [0],
+    maxStreams: 1,
+    codecs: ["h264"],
+    platform: "windows",
+    touch: false,
+    actions: [],
+  });
+  assert.equal(s.state, "live");
+  assert.equal(s.loadingVideo, true);
+
+  s.hasFrame = true;
+  assert.equal(s.loadingVideo, false);
+
+  // 对方无显示器时不卡在加载画面
+  s.hasFrame = false;
+  event({ type: "displays", displays: [], current: 0, shown: [] });
+  assert.equal(s.loadingVideo, false);
+
+  resolve();
+  await connecting;
 });

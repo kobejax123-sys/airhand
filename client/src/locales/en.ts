@@ -255,6 +255,7 @@ const en: Record<MsgKey, Msg> = {
   "session.close": "Close",
   "session.reconnecting": "Reconnecting…",
   "session.connecting": "Connecting…",
+  "session.loadingVideo": "Loading video…",
   "session.waiting": "Waiting for the remote computer to come back…",
   "action.back": "Back",
   "action.home": "Home",

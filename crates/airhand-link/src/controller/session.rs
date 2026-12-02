@@ -740,6 +740,7 @@ pub(super) async fn run(
     let reader_paths = paths.clone();
     // 画面最近是从直连来的：麦克风的声音也走直连（被控端按两条路的时延选的，见 crate::direct）
     let video_direct = Arc::new(AtomicBool::new(false));
+    let started_at = Instant::now();
     info!(sid, "session started");
     let local_clip = match mode {
         Mode::Desktop { clip, enabled } => Some((clip, enabled)),
@@ -777,6 +778,8 @@ pub(super) async fn run(
     let reporter_feedback = feedback.clone();
     let reader = async move {
         let mut cursor = super::cursor::CursorReceiver::default();
+        let mut first_video_logged = false;
+        let mut first_key_logged = false;
         loop {
             let msg = match recv.recv().await? {
                 // 画面、声音：只看一眼头做统计，原样交给界面。交出来的画面都解得了（缺了参考帧的在
@@ -796,6 +799,39 @@ pub(super) async fn run(
                         "a video packet of stream {} came on stream {stream}",
                         h.stream
                     );
+                    if !first_video_logged {
+                        first_video_logged = true;
+                        if h.key {
+                            first_key_logged = true;
+                        }
+                        info!(
+                            sid,
+                            stream,
+                            seq = h.seq,
+                            key = h.key,
+                            codec = ?h.codec,
+                            width = h.width,
+                            height = h.height,
+                            bytes = p.len(),
+                            direct,
+                            elapsed_ms = started_at.elapsed().as_millis() as u64,
+                            "first video frame arrived"
+                        );
+                    } else if h.key && !first_key_logged {
+                        first_key_logged = true;
+                        info!(
+                            sid,
+                            stream,
+                            seq = h.seq,
+                            codec = ?h.codec,
+                            width = h.width,
+                            height = h.height,
+                            bytes = p.len(),
+                            direct,
+                            elapsed_ms = started_at.elapsed().as_millis() as u64,
+                            "first video keyframe arrived"
+                        );
+                    }
                     let (path_upd, current_direct) = {
                         let mut s = st.lock().unwrap();
                         s.last_msg = Instant::now();
@@ -863,7 +899,12 @@ pub(super) async fn run(
             st.lock().unwrap().last_msg = Instant::now();
             match msg {
                 HostMsg::Hello(h) => {
-                    info!(sid, codecs = ?h.codecs, "host hello");
+                    info!(
+                        sid,
+                        elapsed_ms = started_at.elapsed().as_millis() as u64,
+                        codecs = ?h.codecs,
+                        "host hello"
+                    );
                     let max_streams = h.max_streams();
                     let shown = shown_or_current(h.shown, h.current_display);
                     // 对方版本新增的编码格式、系统操作这里用不了；新的平台当作一台普通的电脑
@@ -964,6 +1005,7 @@ pub(super) async fn run(
                         codec = ?e.codec,
                         encoder = %e.name,
                         hardware = e.hardware,
+                        elapsed_ms = started_at.elapsed().as_millis() as u64,
                         "host encoder"
                     );
                     let _ = out.event(SessionEvent::Encoder {

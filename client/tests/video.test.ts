@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { h264NeedsAvc } from "../src/lib/codec.ts";
 import { VideoPlayer } from "../src/lib/video.ts";
 
 test("decoder configure errors recover; late output is closed without drawing", () => {
@@ -193,6 +194,75 @@ test("非 H.264 画面一直未解出首帧（缺关键帧或静止少帧）时�
     });
     await new Promise((r) => setTimeout(r, 45));
     assert.deepEqual(unsupported, ["av1", "av1"]);
+  } finally {
+    player.dispose();
+    (globalThis as any).VideoDecoder = previous;
+    (globalThis as any).EncodedVideoChunk = chunks;
+  }
+});
+
+test("H.264 静止桌面超时先自动切 AVC 重试，再超时才上报不可解；首帧先画后通知 recovered", async () => {
+  const previous = (globalThis as any).VideoDecoder;
+  const chunks = (globalThis as any).EncodedVideoChunk;
+  const decoders: any[] = [];
+  let drawn = 0;
+  const events: string[] = [];
+  const recoveredInfos: any[] = [];
+  const configs: any[] = [];
+  (globalThis as any).VideoDecoder = class {
+    state = "unconfigured";
+    decodeQueueSize = 0;
+    callbacks: any;
+    constructor(callbacks: any) { this.callbacks = callbacks; decoders.push(this); }
+    configure(cfg: any) { configs.push(cfg); this.state = "configured"; }
+    close() { this.state = "closed"; }
+    decode() {}
+  };
+  (globalThis as any).EncodedVideoChunk = class { constructor(_: any) {} };
+  const unsupported: string[] = [];
+  let keyRequests = 0;
+  const player = new VideoPlayer({
+    canvas: { width: 16, height: 16 } as any,
+    ctx: { drawImage() { drawn++; events.push("draw"); } } as any,
+    sync: { onVideo: (_h: number, now: number) => now } as any,
+    requestKeyframe() { keyRequests++; },
+    unsupported(c) { unsupported.push(c); },
+    recovered(info) { events.push("recovered"); recoveredInfos.push(info); },
+    resized() {},
+    decodeTimeoutMs: 25,
+  });
+  // SPS(0x67) + PPS(0x68) + IDR(0x65) 的 Annex-B 关键帧
+  const annexBKey = new Uint8Array([
+    0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x28,
+    0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80,
+    0, 0, 0, 1, 0x65, 0x88, 0x84,
+  ]);
+  try {
+    assert.equal(h264NeedsAvc(), false);
+    // 仅收到 1 个 H.264 Annex-B 关键帧、桌面静止且解码器不吐帧：应先切 AVC 并请求关键帧
+    player.push({ seq: 1, key: true, codec: "h264", width: 1280, height: 720, captureUs: 0 }, annexBKey);
+    assert.equal(configs.at(-1).description, undefined);
+    await new Promise((r) => setTimeout(r, 45));
+    assert.equal(h264NeedsAvc(), true);
+    assert.deepEqual(unsupported, [], "第一次超时应静默切 AVC 重试，而不是立刻报错");
+    assert.equal(keyRequests, 1);
+
+    // 切 AVC 后再送 1 个关键帧仍不出帧：上报 h264 不可解
+    player.push({ seq: 2, key: true, codec: "h264", width: 1280, height: 720, captureUs: 0 }, annexBKey);
+    assert.ok(configs.at(-1).description instanceof Uint8Array, "已带上 avcC 描述");
+    await new Promise((r) => setTimeout(r, 45));
+    assert.deepEqual(unsupported, ["h264"]);
+
+    // 后续关键帧解出第 1 帧时，先绘制画布再回调 recovered 并附带耗时与分辨率
+    player.push({ seq: 3, key: true, codec: "h264", width: 1280, height: 720, captureUs: 0 }, annexBKey);
+    decoders.at(-1).callbacks.output({
+      timestamp: 3000, displayWidth: 1280, displayHeight: 720, close() {},
+    });
+    assert.equal(drawn, 1);
+    assert.deepEqual(events, ["draw", "recovered"]);
+    assert.equal(recoveredInfos[0].codec, "h264");
+    assert.deepEqual([recoveredInfos[0].width, recoveredInfos[0].height], [1280, 720]);
+    assert.equal(typeof recoveredInfos[0].decodeMs, "number");
   } finally {
     player.dispose();
     (globalThis as any).VideoDecoder = previous;

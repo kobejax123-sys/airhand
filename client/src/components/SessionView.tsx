@@ -679,7 +679,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
       >
         <CanvasHost s={s} interactive={s.state === "live"} />
 
-        {s.state !== "live" && (
+        {(s.state !== "live" || s.loadingVideo) && (
           <div className="stage-overlay">
             {s.state === "closed" ? (
               <div className="overlay-card">
@@ -728,6 +728,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     {t("session.close")}
                   </button>
                 </div>
+              </div>
+            ) : s.state === "live" ? (
+              <div className="overlay-card">
+                <span className="spinner large" />
+                <div className="overlay-title">{t("session.loadingVideo")}</div>
               </div>
             ) : (
               <div className="overlay-card">

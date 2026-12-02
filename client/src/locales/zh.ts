@@ -262,6 +262,7 @@ export default {
   "session.close": "关闭",
   "session.reconnecting": "正在重新连接…",
   "session.connecting": "正在连接…",
+  "session.loadingVideo": "画面加载中",
   "session.waiting": "等待对方重新上线…",
   // 系统操作（对方是手机时的快捷键菜单）
   "action.back": "返回",

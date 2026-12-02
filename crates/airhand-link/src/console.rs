@@ -57,7 +57,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::JoinSet;
-use tracing::debug;
+use tracing::{debug, info, warn};
 
 use crate::controller::{
     ClipboardSync, Command, ConnectOptions, ControllerService, Frontend, HostOnline, SessionEvent,
@@ -249,6 +249,21 @@ pub enum Call {
     RemoteClose {
         sid: u32,
         file: u32,
+    },
+    /// 控制台报告视频解码里程碑或解码耗时，写入运行日志（不回复）
+    VideoDecode {
+        sid: u32,
+        #[serde(default)]
+        first: bool,
+        #[serde(default)]
+        codec: Option<airhand_proto::session::Codec>,
+        #[serde(default)]
+        width: Option<u32>,
+        #[serde(default)]
+        height: Option<u32>,
+        decode_ms: f32,
+        #[serde(default)]
+        elapsed_ms: Option<u64>,
     },
     /// 对会话的操作（输入、画质……）
     #[serde(untagged)]
@@ -865,6 +880,47 @@ impl Console {
                 self.remote.lock().unwrap().remove(&(sid, file));
                 Ok(Value::Null)
             }
+            Call::VideoDecode {
+                sid,
+                first,
+                codec,
+                width,
+                height,
+                decode_ms,
+                elapsed_ms,
+            } => {
+                let decode_ms = if decode_ms.is_finite() {
+                    decode_ms.max(0.0)
+                } else {
+                    0.0
+                };
+                if first {
+                    info!(
+                        sid,
+                        codec = ?codec,
+                        width,
+                        height,
+                        decode_ms = format_args!("{decode_ms:.2}"),
+                        elapsed_ms,
+                        "first video frame decoded"
+                    );
+                } else if decode_ms >= 20.0 {
+                    warn!(
+                        sid,
+                        codec = ?codec,
+                        decode_ms = format_args!("{decode_ms:.2}"),
+                        "slow video decode"
+                    );
+                } else {
+                    debug!(
+                        sid,
+                        codec = ?codec,
+                        decode_ms = format_args!("{decode_ms:.2}"),
+                        "video decode latency"
+                    );
+                }
+                return;
+            }
             Call::Session(c) => self.svc.command(c).map(|()| Value::Null),
         };
         self.out.reply(req.id, result);
@@ -1377,5 +1433,26 @@ mod tests {
         assert!(reply["err"].is_object());
         to_service.send(WsMessage::Close).unwrap();
         served.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn video_decode_call_parses_without_id() {
+        let req: Request = serde_json::from_str(
+            r#"{"cmd":"videoDecode","sid":7,"first":true,"codec":"h265","width":1920,"height":1080,"decodeMs":4.5,"elapsedMs":120}"#,
+        )
+        .unwrap();
+        assert_eq!(req.id, None);
+        assert!(matches!(
+            req.call,
+            Call::VideoDecode {
+                sid: 7,
+                first: true,
+                codec: Some(airhand_proto::session::Codec::H265),
+                width: Some(1920),
+                height: Some(1080),
+                elapsed_ms: Some(120),
+                ..
+            }
+        ));
     }
 }

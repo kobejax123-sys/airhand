@@ -429,6 +429,16 @@ export interface Backend {
   onHostOnline(cb: (code: number) => void): () => void;
   /** 对会话的操作（画面的确认由 Worker 在收到画面时自己发） */
   command(c: Command): Promise<void>;
+  /** 控制台上报视频首帧解出与解码耗时给控制端日志 */
+  reportDecode?(entry: {
+    sid: number;
+    first: boolean;
+    codec?: Codec;
+    width?: number;
+    height?: number;
+    decodeMs: number;
+    elapsedMs?: number;
+  }): void;
   /** 读取本机剪贴板文本（用于"作为按键输入"） */
   localClipboardText(): Promise<string>;
   /** 切换到被控端（只有桌面版） */

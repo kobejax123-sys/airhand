@@ -37,7 +37,7 @@ function Tile({ s }: { s: RemoteSession }) {
     <div className={`tile ${s.state}`} onClick={() => store.setView(s.id)} title={t("grid.open")}>
       <div className="tile-screen">
         <CanvasHost s={s} interactive={false} />
-        {s.state !== "live" && (
+        {(s.state !== "live" || s.loadingVideo) && (
           <div className="tile-overlay">
             {s.state === "closed" || s.state === "waiting" ? (
               <span>{sessionStateText(s)}</span>
