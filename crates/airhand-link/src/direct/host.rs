@@ -292,9 +292,10 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
 
     // 第 2 轮起额外打开一批辅助打洞 socket，向控制端主端口打洞（在对称 NAT 上打开多个映射）并接受握手
     let (aux_tx, mut aux_arrived) = mpsc::channel(AUX_HOST_SOCKETS);
+    let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
     let mut _aux_guards = Vec::new();
     let mut aux_tasks = JoinSet::new();
-    let mut aux_count = 0usize;
+    let mut aux_punches = Vec::new();
     if round >= 2
         && let Some(target) = primary_public_v4(&addrs).or_else(|| addrs.first().copied())
         && let Ok(srv_cfg) = tls::server_config(&hub.cert)
@@ -313,13 +314,15 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
             };
             let (_aux_rx, guard) = aux_punch.listen(token);
             _aux_guards.push(guard);
-            aux_count += 1;
+            aux_punches.push(aux_punch);
             let tx = aux_tx.clone();
             let expected_cert = answer.cert;
             let ep_accept = ep.clone();
+            let stop_tx_conn = stop_tx.clone();
             aux_tasks.spawn(async move {
                 while let Some(incoming) = ep_accept.accept().await {
                     let tx = tx.clone();
+                    let stop_tx_conn = stop_tx_conn.clone();
                     let ep_keep = ep_accept.clone();
                     let Ok(raw_keep) = raw.try_clone() else {
                         continue;
@@ -329,21 +332,33 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
                             && let Ok(conn) = connecting.await
                             && tls::peer_fingerprint(&conn) == Some(expected_cert)
                         {
+                            let _ = stop_tx_conn.send_replace(true);
                             let _ = tx.send((conn, AuxKeep::new(ep_keep, raw_keep))).await;
                         }
                     });
                 }
             });
+        }
+        let aux_count = aux_punches.len();
+        if aux_count > 0 {
             aux_tasks.spawn(async move {
                 let mut tick = tokio::time::interval(AUX_PUNCH_EVERY);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 for _ in 0..AUX_PUNCHES {
-                    tick.tick().await;
-                    aux_punch.send_ping(target, &token);
+                    tokio::select! {
+                        _ = tick.tick() => {
+                            for p in &aux_punches {
+                                p.send_ping(target, &token);
+                            }
+                        }
+                        _ = stop_rx.changed() => {
+                            if *stop_rx.borrow_and_update() {
+                                break;
+                            }
+                        }
+                    }
                 }
             });
-        }
-        if aux_count > 0 {
             debug!(
                 session_id = s.session_id,
                 round,
@@ -371,7 +386,10 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
                     for a in &addrs {
                         hub.punch.send_ping(*a, &token);
                     }
-                    if !spray_targets.is_empty() && spray_cursor < spray_targets.len() * 2 {
+                    if !*stop_tx.borrow()
+                        && !spray_targets.is_empty()
+                        && spray_cursor < spray_targets.len() * 2
+                    {
                         for _ in 0..SPRAY_BATCH {
                             let target = spray_targets[spray_cursor % spray_targets.len()];
                             hub.punch.send_ping(target, &token);
@@ -385,6 +403,9 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
                 }
                 ev = probes.recv() => {
                     let Some(ev) = ev else { break };
+                    if ev.kind == ProbeKind::Pong {
+                        let _ = stop_tx.send_replace(true);
+                    }
                     if !addrs.contains(&ev.from) && addrs.len() < MAX_DIRECT_ADDRS * 2 {
                         debug!(
                             session_id = s.session_id,
@@ -475,7 +496,7 @@ async fn chosen(
 }
 
 /// 直连通着的时候：两条路上探测，按 [`Selector`] 换路，直到直连断了。`first`：控制端在它上面开的第一条流。
-/// 本端的通道开不了（直连没用上）时返回 false
+/// 直连上收到了足够的探测回声才算打通
 async fn serve(
     s: &mut Session,
     conn: Connection,
@@ -503,6 +524,7 @@ async fn serve(
         }
     }
     let mut sel = Selector::default();
+    let probe_started_at = now_us();
     // 往这条直连上写画面失败了（之前报告的都是别的直连的）
     let mut broken = s.paths.broken();
     let mut tick = tokio::time::interval(PROBE_EVERY);
@@ -518,6 +540,9 @@ async fn serve(
             }
             e = s.echoes.recv() => {
                 let Some((via, t)) = e else { break };
+                if t < probe_started_at {
+                    continue;
+                }
                 let rtt = now_us().saturating_sub(t) as f64 / 1000.0;
                 sel.sample(via, rtt, Instant::now());
                 None
@@ -557,7 +582,7 @@ async fn serve(
     }
     s.paths.detach();
     conn.close(0u32.into(), b"closed");
-    true
+    sel.rtt(Via::Direct).is_some()
 }
 
 /// 换路：画面、声音的写任务下一帧走新的路，告诉平台的码率控制（新的路时延不一样；断了的话在途的帧不会确认了），

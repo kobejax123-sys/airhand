@@ -110,6 +110,7 @@ impl Drop for ProbeGuard {
 #[derive(Debug)]
 struct PunchSocket {
     inner: Arc<dyn AsyncUdpSocket>,
+    is_ipv6: bool,
     /// 正在打洞的会话：本轮令牌 → 探测事件通道
     probes: Mutex<HashMap<[u8; 16], mpsc::Sender<ProbeEvent>>>,
     /// 快速路径开关：没有会话在打洞时 `poll_recv` 不加锁直接返回
@@ -122,8 +123,8 @@ struct PunchSocket {
 impl PunchSocket {
     fn send_raw(&self, to: SocketAddr, contents: &[u8]) {
         // 双栈的 socket 只认 IPv6 的地址（IPv4 写成映射地址），quinn 自己发的包也是这样
-        let dest = match (to, self.local_addr()) {
-            (SocketAddr::V4(v4), Ok(SocketAddr::V6(_))) => {
+        let dest = match (to, self.is_ipv6) {
+            (SocketAddr::V4(v4), true) => {
                 SocketAddr::new(v4.ip().to_ipv6_mapped().into(), v4.port())
             }
             _ => to,
@@ -345,8 +346,11 @@ fn bind_udp(peer: SocketAddr, large: bool) -> io::Result<std::net::UdpSocket> {
 }
 
 fn wrap_socket(socket: std::net::UdpSocket, runtime: Arc<dyn Runtime>) -> io::Result<Bound> {
+    let inner = runtime.wrap_udp_socket(socket)?;
+    let is_ipv6 = inner.local_addr().is_ok_and(|a| a.is_ipv6());
     let socket = Arc::new(PunchSocket {
-        inner: runtime.wrap_udp_socket(socket)?,
+        inner,
+        is_ipv6,
         probes: Mutex::default(),
         has_probes: AtomicBool::new(false),
         #[cfg(feature = "test-hooks")]

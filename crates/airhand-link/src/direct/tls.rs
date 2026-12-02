@@ -5,7 +5,7 @@
 //! 握手完成后按它的指纹（[`peer_fingerprint`]）找到是哪个会话的、核对是不是那个会话的控制端给的。
 //! 两边都照样校验 TLS 1.3 的握手签名：拿得出私钥的才是证书的主人，中间人冒充不了任何一边。
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use airhand_proto::DIRECT_ALPN;
@@ -40,8 +40,11 @@ pub(crate) fn transport() -> TransportConfig {
     t
 }
 
+static PROVIDER: LazyLock<Arc<CryptoProvider>> =
+    LazyLock::new(|| Arc::new(rustls::crypto::ring::default_provider()));
+
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::clone(&PROVIDER)
 }
 
 /// 证书的 SHA-256 指纹

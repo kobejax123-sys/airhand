@@ -86,8 +86,15 @@ pub(crate) fn primary_public_v4(addrs: &[SocketAddr]) -> Option<SocketAddr> {
 /// 第 2 轮起针对对称 NAT / 端口漂移的探测端口列表：先扫 `base` 邻近 `±16`，再撒向 `±4096` 与全端口段。
 pub(crate) fn spray_ports(base: u16, round: u32, count: usize) -> Vec<u16> {
     let mut ports = Vec::with_capacity(count);
-    let push = |ports: &mut Vec<u16>, p: u16| {
-        if p >= 1024 && p != base && !ports.contains(&p) && ports.len() < count {
+    let mut seen = [0u64; 1024];
+    let mut push = |ports: &mut Vec<u16>, p: u16| {
+        if p < 1024 || p == base || ports.len() >= count {
+            return;
+        }
+        let word = (p >> 6) as usize;
+        let bit = 1u64 << (p & 63);
+        if seen[word] & bit == 0 {
+            seen[word] |= bit;
             ports.push(p);
         }
     };

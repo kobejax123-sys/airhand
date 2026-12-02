@@ -22,8 +22,8 @@ use tracing::{debug, info, warn};
 
 use super::tls::{Cert, SERVER_NAME, client_config};
 use super::{
-    AuxKeep, Paths, ProbeEvent, Punch, bind_aux, candidates, primary_public_v4, probe_token,
-    spray_ports, usable,
+    AuxKeep, Paths, ProbeEvent, ProbeKind, Punch, bind_aux, candidates, primary_public_v4,
+    probe_token, spray_ports, usable,
 };
 use crate::lanes::{Feed, accept_direct, open_lane};
 
@@ -312,6 +312,8 @@ async fn connect(
             ev = probes.recv() => ev.map(Early::Primary),
             Some((idx, ev)) = aux_probes.recv() => Some(Early::Aux(idx, ev)),
         };
+        let mut stop_spray = false;
+        let (aux_stop_tx, mut aux_stop_rx) = tokio::sync::watch::channel(false);
         match early {
             Some(Early::Primary(ev)) => {
                 debug!(
@@ -320,6 +322,10 @@ async fn connect(
                     kind = ?ev.kind,
                     "direct probe arrived early during lead wait"
                 );
+                if ev.kind == ProbeKind::Pong {
+                    stop_spray = true;
+                    let _ = aux_stop_tx.send_replace(true);
+                }
                 start_attempt(
                     None,
                     endpoint,
@@ -338,6 +344,10 @@ async fn connect(
                     kind = ?ev.kind,
                     "auxiliary direct probe arrived early during lead wait"
                 );
+                if ev.kind == ProbeKind::Pong {
+                    stop_spray = true;
+                    let _ = aux_stop_tx.send_replace(true);
+                }
                 if let Some((ep, _)) = &aux_pool[idx] {
                     start_attempt(
                         Some(idx),
@@ -354,15 +364,23 @@ async fn connect(
         }
 
         // 错峰等待结束后再启动辅助端口发送，避免提前撞死被控端的多层 NAT
-        if !aux_punches.is_empty() {
+        if !aux_punches.is_empty() && !*aux_stop_rx.borrow() {
             let punches = std::mem::take(&mut aux_punches);
             aux_tasks.spawn(async move {
                 let mut tick = tokio::time::interval(AUX_PUNCH_EVERY);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 for _ in 0..AUX_PUNCHES {
-                    tick.tick().await;
-                    for (p, target) in &punches {
-                        p.send_ping(*target, &token);
+                    tokio::select! {
+                        _ = tick.tick() => {
+                            for (p, target) in &punches {
+                                p.send_ping(*target, &token);
+                            }
+                        }
+                        _ = aux_stop_rx.changed() => {
+                            if *aux_stop_rx.borrow_and_update() {
+                                break;
+                            }
+                        }
                     }
                 }
             });
@@ -385,7 +403,10 @@ async fn connect(
                     for &addr in addrs {
                         punch.send_ping(addr, &token);
                     }
-                    if !spray_targets.is_empty() && spray_cursor < spray_targets.len() * 2 {
+                    if !stop_spray
+                        && !spray_targets.is_empty()
+                        && spray_cursor < spray_targets.len() * 2
+                    {
                         for _ in 0..SPRAY_BATCH {
                             let target = spray_targets[spray_cursor % spray_targets.len()];
                             punch.send_ping(target, &token);
@@ -398,6 +419,10 @@ async fn connect(
                     sent += 1;
                 }
                 Some(ev) = probes.recv() => {
+                    if ev.kind == ProbeKind::Pong {
+                        stop_spray = true;
+                        let _ = aux_stop_tx.send_replace(true);
+                    }
                     if !tried.contains(&(None, ev.from)) {
                         debug!(
                             session_id,
@@ -417,6 +442,10 @@ async fn connect(
                     );
                 }
                 Some((idx, ev)) = aux_probes.recv() => {
+                    if ev.kind == ProbeKind::Pong {
+                        stop_spray = true;
+                        let _ = aux_stop_tx.send_replace(true);
+                    }
                     if !tried.contains(&(Some(idx), ev.from)) {
                         debug!(
                             session_id,
@@ -577,6 +606,92 @@ mod tests {
             nat_addr.port(),
             "connected through the simulated symmetric NAT"
         );
+        drop(host_conn);
+        nat_task.abort();
+    }
+
+    #[tokio::test]
+    async fn one_way_ping_does_not_stop_auxiliary_punching() {
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let ((h_sock, h_punch, h_rt), _) = bind_aux(loopback).unwrap();
+        let host_cert = Cert::generate().unwrap();
+        let host_ep = Endpoint::new_with_abstract_socket(
+            quinn::EndpointConfig::default(),
+            Some(tls::server_config(&host_cert).unwrap()),
+            h_sock,
+            h_rt,
+        )
+        .unwrap();
+        let host_real_addr =
+            SocketAddr::from((Ipv4Addr::LOCALHOST, host_ep.local_addr().unwrap().port()));
+
+        let ((c_sock, c_punch, c_rt), _) = bind_aux(loopback).unwrap();
+        let ctrl_ep = Endpoint::new_with_abstract_socket(
+            quinn::EndpointConfig::default(),
+            None,
+            c_sock,
+            c_rt,
+        )
+        .unwrap();
+        let ctrl_primary_port = ctrl_ep.local_addr().unwrap().port();
+        let ctrl_primary_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, ctrl_primary_port));
+        let ctrl_cert = Cert::generate().unwrap();
+
+        // 模拟双端对称 NAT：只放行辅助端口转发到被控端，主端口无法直通
+        let nat_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let nat_addr = nat_sock.local_addr().unwrap();
+        let nat_task = tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            let mut mapped_ctrl: Option<SocketAddr> = None;
+            loop {
+                let Ok((n, from)) = nat_sock.recv_from(&mut buf).await else {
+                    break;
+                };
+                if from == host_real_addr {
+                    if let Some(target) = mapped_ctrl {
+                        let _ = nat_sock.send_to(&buf[..n], target).await;
+                    }
+                } else if from.port() != ctrl_primary_port {
+                    mapped_ctrl = Some(from);
+                    let _ = nat_sock.send_to(&buf[..n], host_real_addr).await;
+                }
+            }
+        });
+
+        let round = 2;
+        let token = probe_token(&host_cert.fingerprint, &ctrl_cert.fingerprint, round);
+        let (_h_rx, _h_guard) = h_punch.listen(token);
+        let accept_task = tokio::spawn(async move {
+            let incoming = host_ep.accept().await.unwrap();
+            incoming.await.unwrap()
+        });
+
+        let (mut probes, _c_guard) = c_punch.listen(token);
+        // 在错峰期间往控制端主端口发一个“黑洞地址”的单向 Ping，验证不会被提前关停辅助打洞
+        let ((_b_sock, b_punch, _b_rt), _) = bind_aux(loopback).unwrap();
+        b_punch.send_ping(ctrl_primary_addr, &token);
+
+        let (conn, aux_keep) = tokio::time::timeout(
+            Duration::from_secs(3),
+            connect(
+                1,
+                round,
+                &ctrl_ep,
+                &c_punch,
+                &ctrl_cert,
+                host_cert.fingerprint,
+                &[nat_addr],
+                token,
+                &mut probes,
+                Duration::from_millis(80),
+            ),
+        )
+        .await
+        .expect("timed out: one-way ping likely stopped auxiliary punching")
+        .unwrap();
+        assert!(aux_keep.is_some());
+        let host_conn = accept_task.await.unwrap();
+        assert_eq!(conn.remote_address().port(), nat_addr.port());
         drop(host_conn);
         nat_task.abort();
     }
