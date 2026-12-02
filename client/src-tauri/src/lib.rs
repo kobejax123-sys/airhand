@@ -28,9 +28,10 @@ mod e2e;
 mod ephemeral;
 mod fullscreen;
 pub mod host;
+mod log_export;
+mod logging;
 #[cfg(target_os = "macos")]
 mod login_item;
-mod logging;
 mod popout;
 mod single_instance;
 pub mod status;
@@ -288,7 +289,10 @@ fn open_console(app: &AppHandle) {
         let theme = current_theme();
         let enhance = current_enhance();
         let (bg, win_theme) = match theme {
-            config::Theme::Light => (tauri::window::Color(242, 245, 250, 255), tauri::Theme::Light),
+            config::Theme::Light => (
+                tauri::window::Color(242, 245, 250, 255),
+                tauri::Theme::Light,
+            ),
             config::Theme::Black => (tauri::window::Color(0, 0, 0, 255), tauri::Theme::Dark),
             config::Theme::Aurora => (tauri::window::Color(9, 11, 16, 255), tauri::Theme::Dark),
         };
@@ -438,7 +442,8 @@ fn current_theme() -> config::Theme {
         3 => config::Theme::Black,
         _ => {
             let t = config::settings().theme.unwrap_or_default();
-            let _ = CURRENT_THEME.compare_exchange(0, t as u8, Ordering::Relaxed, Ordering::Relaxed);
+            let _ =
+                CURRENT_THEME.compare_exchange(0, t as u8, Ordering::Relaxed, Ordering::Relaxed);
             t
         }
     }
@@ -519,9 +524,7 @@ fn clear_all_logs(state: &AppState) -> bool {
     #[cfg(windows)]
     if state.service_mode {
         let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
-        if connected
-            && let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host
-        {
+        if connected && let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
             link.send(winsvc::ipc::ToAgent::ClearLogs);
             return true;
         }
@@ -571,17 +574,6 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         "to_host" => set_mode(app, Mode::Host),
         "lang_zh" => set_lang(app, Lang::Zh),
         "lang_en" => set_lang(app, Lang::En),
-        "logging" => {
-            let on = !app.state::<AppState>().hub.borrow().logging;
-            set_logging_pref(app, on);
-        }
-        "log_warn" => set_log_level_pref(app, config::LogLevel::Warn),
-        "log_info" => set_log_level_pref(app, config::LogLevel::Info),
-        "log_debug" => set_log_level_pref(app, config::LogLevel::Debug),
-        "clear_logs" => {
-            let agent_connected = clear_all_logs(&app.state::<AppState>());
-            std::thread::spawn(move || logging::clear_all(agent_connected));
-        }
         "kick_all" | "new_code" => {
             let cmd = if id == "kick_all" {
                 HostCmd::KickAll
@@ -920,6 +912,18 @@ async fn clear_logs(state: tauri::State<'_, AppState>) -> Result<(), Problem> {
         .map_err(Problem::failed)
 }
 
+/// 控制台选择目录并导出本地运行日志
+#[tauri::command]
+async fn export_logs(app: AppHandle) -> Result<log_export::ExportLogsResult, Problem> {
+    log_export::from_console(app).await
+}
+
+/// 控制台确认覆盖后，把本地运行日志目录复制到已选目录
+#[tauri::command]
+async fn export_logs_to(dest_parent: String) -> Result<log_export::ExportLogsResult, Problem> {
+    log_export::export_to(PathBuf::from(dest_parent)).await
+}
+
 /// 控制台和控制端服务之间的 WebSocket 地址：会话、画面、声音都走它，不走 Tauri 的 IPC（见 [`console`]）
 #[tauri::command]
 async fn console_url(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<String, Problem> {
@@ -1101,6 +1105,8 @@ pub fn run() {
             set_logging,
             set_log_level,
             clear_logs,
+            export_logs,
+            export_logs_to,
             clipboard_text,
             set_fullscreen,
             window_fullscreen,

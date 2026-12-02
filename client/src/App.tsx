@@ -9,9 +9,10 @@ import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
 import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast } from "./lib/actions";
 import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
-import { setLang, useLang } from "./lib/i18n";
+import { setLang, useLang, useT } from "./lib/i18n";
+import { errorText } from "./lib/messages";
 import { markPlatform } from "./lib/platform";
-import { store, useStore } from "./lib/store";
+import { store, useStore, type AppToast } from "./lib/store";
 
 markPlatform();
 
@@ -48,9 +49,11 @@ function shortcut(e: KeyboardEvent): boolean {
 }
 
 function Console() {
+  const t = useT();
   const view = useStore((s) => s.view);
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
+  const toast = useStore((s) => s.toast);
 
   useEffect(() => {
     const unLang = api.onLangChanged(setLang);
@@ -131,8 +134,26 @@ function Console() {
         )}
       </main>
       <ConfirmDialog />
+      {toast && (
+        <div className="toast" role="status">
+          {toastMessage(toast, t)}
+        </div>
+      )}
       {/* 放在单独窗口里的显示器：界面渲染到那些窗口里（portal） */}
       <Popouts />
     </div>
   );
+}
+
+function toastMessage(toast: Exclude<AppToast, null>, t: ReturnType<typeof useT>): string {
+  switch (toast.kind) {
+    case "exportedLogs":
+      return t("toast.exportedLogs", { path: toast.path });
+    case "emptyLogs":
+      return t("menu.exportLogsEmptyHint");
+    case "sameDirLogs":
+      return t("menu.exportLogsSameDir");
+    case "error":
+      return errorText(toast.error);
+  }
 }

@@ -137,6 +137,13 @@ export type RemoteNotice =
 
 export type LogLevel = "warn" | "info" | "debug";
 
+export type ExportLogsResult =
+  | { status: "exported"; path: string }
+  | { status: "cancelled" }
+  | { status: "empty" }
+  | { status: "sameDir" }
+  | { status: "exists"; destParent: string; destDir: string };
+
 export interface AppInfo {
   version: string;
   /** 中转服务器地址 */
@@ -438,6 +445,10 @@ export interface Backend {
   setLogLevel(level: LogLevel): Promise<void>;
   /** 清空本地运行日志文件（仅桌面版） */
   clearLogs(): Promise<void>;
+  /** 选择目录并导出本地运行日志目录（仅桌面版） */
+  exportLogs(): Promise<ExportLogsResult>;
+  /** 确认覆盖后，将本地运行日志目录导出到指定父目录（仅桌面版） */
+  exportLogsTo(destParent: string): Promise<ExportLogsResult>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
   /** 日志开关被切换（包括在托盘菜单里切换） */

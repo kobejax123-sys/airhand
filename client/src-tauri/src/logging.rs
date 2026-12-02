@@ -47,6 +47,161 @@ impl Role {
     }
 }
 
+/// 把当前进程缓冲区里还没写入磁盘的日志刷到文件
+pub fn flush_own() {
+    if let Some(state) = ACTIVE.get() {
+        let _ = state.flush();
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExportOutcome {
+    /// 已将本地日志目录复制为 `<dest_parent>/logs`
+    Exported { dest_dir: PathBuf, files: usize },
+    /// 本地日志目录不存在或还没有任何日志文件
+    Empty,
+    /// 目标位置与源日志目录冲突（选了源日志目录的父目录或源日志目录本身）
+    SameDir,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DestCheck {
+    Ok,
+    /// `<dest_parent>/logs` 已存在，覆盖前需用户确认
+    Exists,
+    /// 目标位置与源日志目录冲突
+    SameDir,
+}
+
+/// 当前本地日志目录里是否存在非空日志文件
+pub fn has_logs() -> bool {
+    flush_own();
+    let Some(src_dir) = dir() else {
+        return false;
+    };
+    collect_export_files(&src_dir).is_ok_and(|files| !files.is_empty())
+}
+
+/// 导出前检查目标目录下是否已存在 `logs` 或与源目录冲突
+pub fn inspect_dest(dest_parent: &Path) -> io::Result<DestCheck> {
+    let Some(src_dir) = dir() else {
+        return Ok(DestCheck::Ok);
+    };
+    check_dest(&src_dir, dest_parent)
+}
+
+fn check_dest(src_dir: &Path, dest_parent: &Path) -> io::Result<DestCheck> {
+    let dest_dir = dest_parent.join("logs");
+    if same_path(src_dir, dest_parent) || same_path(src_dir, &dest_dir) {
+        return Ok(DestCheck::SameDir);
+    }
+    if dest_dir.exists() {
+        if !dest_dir.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "destination 'logs' exists and is not a directory",
+            ));
+        }
+        return Ok(DestCheck::Exists);
+    }
+    Ok(DestCheck::Ok)
+}
+
+fn collect_export_files(src_dir: &Path) -> io::Result<Vec<(std::ffi::OsString, PathBuf)>> {
+    let entries = match fs::read_dir(src_dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        // Windows 上清空日志时仍被进程占用的文件会被截断为 0 字节，空文件不视为可导出日志
+        if entry.metadata().is_ok_and(|m| m.len() > 0) {
+            files.push((entry.file_name(), entry.path()));
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
+/// 将本地日志目录整体导出到 `dest_parent` 下（生成/更新 `<dest_parent>/logs/`）
+pub fn export_all(dest_parent: &Path) -> io::Result<ExportOutcome> {
+    flush_own();
+    let Some(src_dir) = dir() else {
+        return Ok(ExportOutcome::Empty);
+    };
+    export_from(&src_dir, dest_parent)
+}
+
+fn export_from(src_dir: &Path, dest_parent: &Path) -> io::Result<ExportOutcome> {
+    let files = collect_export_files(src_dir)?;
+    if files.is_empty() {
+        return Ok(ExportOutcome::Empty);
+    }
+    if check_dest(src_dir, dest_parent)? == DestCheck::SameDir {
+        return Ok(ExportOutcome::SameDir);
+    }
+
+    let dest_dir = dest_parent.join("logs");
+    let existed = dest_dir.exists();
+    fs::create_dir_all(&dest_dir)?;
+    let mut copied = 0usize;
+    for (name, src_path) in files {
+        let dst_path = dest_dir.join(&name);
+        match copy_file_shared(&src_path, &dst_path) {
+            Ok(()) => copied += 1,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    if copied == 0 {
+        if !existed {
+            let _ = fs::remove_dir(&dest_dir);
+        }
+        return Ok(ExportOutcome::Empty);
+    }
+    Ok(ExportOutcome::Exported {
+        dest_dir,
+        files: copied,
+    })
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+fn copy_file_shared(src: &Path, dst: &Path) -> io::Result<()> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    // Windows 上被控端与系统服务可能正持有写句柄，以共享读写删模式打开才能并发复制
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        opts.share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0);
+    }
+    let mut reader = opts.open(src)?;
+    let mut writer = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(dst)?;
+    io::copy(&mut reader, &mut writer)?;
+    writer.flush()
+}
+
 /// 仅清空本进程自己的日志文件（关闭句柄并删除主文件与 `.1` 备份）
 pub fn clear_own() {
     if let Some(state) = ACTIVE.get() {
@@ -460,16 +615,25 @@ mod tests {
             fs::read_to_string(dir.join("client.log.1")).unwrap(),
             "0123456789\n\nabcdefghij\n\n"
         );
-        assert_eq!(fs::read_to_string(dir.join("client.log")).unwrap(), "third\n");
+        assert_eq!(
+            fs::read_to_string(dir.join("client.log")).unwrap(),
+            "third\n"
+        );
 
         // 写满新文件后再轮转一次，只保留最近 1 份备份
-        maker.make_writer().write_all(b"01234567890123456789\n").unwrap();
+        maker
+            .make_writer()
+            .write_all(b"01234567890123456789\n")
+            .unwrap();
         maker.make_writer().write_all(b"fourth\n").unwrap();
         assert_eq!(
             fs::read_to_string(dir.join("client.log.1")).unwrap(),
             "third\n01234567890123456789\n"
         );
-        assert_eq!(fs::read_to_string(dir.join("client.log")).unwrap(), "fourth\n");
+        assert_eq!(
+            fs::read_to_string(dir.join("client.log")).unwrap(),
+            "fourth\n"
+        );
 
         state.close();
         let _ = fs::remove_dir_all(&dir);
@@ -486,7 +650,10 @@ mod tests {
             enabled: toggle.clone(),
         };
 
-        maker.make_writer().write_all(b"should not appear\n").unwrap();
+        maker
+            .make_writer()
+            .write_all(b"should not appear\n")
+            .unwrap();
         assert!(!sub.exists());
 
         toggle.store(true, Ordering::Release);
@@ -518,7 +685,10 @@ mod tests {
             enabled: toggle,
         };
 
-        maker.make_writer().write_all(b"01234567890123456789\n").unwrap();
+        maker
+            .make_writer()
+            .write_all(b"01234567890123456789\n")
+            .unwrap();
         maker.make_writer().write_all(b"second\n").unwrap();
         assert!(dir.join("client.log").exists());
         assert!(dir.join("client.log.1").exists());
@@ -528,9 +698,98 @@ mod tests {
         assert!(!dir.join("client.log.1").exists());
 
         maker.make_writer().write_all(b"fresh\n").unwrap();
-        assert_eq!(fs::read_to_string(dir.join("client.log")).unwrap(), "fresh\n");
+        assert_eq!(
+            fs::read_to_string(dir.join("client.log")).unwrap(),
+            "fresh\n"
+        );
 
         state.close();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_copies_logs_dir_and_overwrites_existing() {
+        let root = temp_dir("export");
+        let src_parent = root.join("src");
+        let src_logs = src_parent.join("logs");
+        let dest_parent = root.join("dest");
+        fs::create_dir_all(&src_logs).unwrap();
+        fs::create_dir_all(&dest_parent).unwrap();
+
+        assert_eq!(
+            export_from(&src_logs, &dest_parent).unwrap(),
+            ExportOutcome::Empty
+        );
+        assert!(!dest_parent.join("logs").exists());
+
+        // 清空日志后留下的 0 字节占位文件也应视为“日志为空”
+        fs::write(src_logs.join("service.log"), b"").unwrap();
+        assert_eq!(
+            export_from(&src_logs, &dest_parent).unwrap(),
+            ExportOutcome::Empty
+        );
+        assert!(!dest_parent.join("logs").exists());
+        assert_eq!(check_dest(&src_logs, &dest_parent).unwrap(), DestCheck::Ok);
+
+        // 放入多角色日志、备份和子目录（子目录不应被递归复制）
+        fs::write(src_logs.join("client.log"), "client new\n").unwrap();
+        fs::write(src_logs.join("client.log.1"), "client old\n").unwrap();
+        fs::write(src_logs.join("host.log"), "host line\n").unwrap();
+        fs::write(src_logs.join("service.log"), "svc line\n").unwrap();
+        fs::create_dir_all(src_logs.join("ignored")).unwrap();
+
+        // 目标已有同名目录时应检出 Exists，确认后执行覆盖
+        fs::create_dir_all(dest_parent.join("logs")).unwrap();
+        fs::write(dest_parent.join("logs").join("client.log"), "stale\n").unwrap();
+        assert_eq!(
+            check_dest(&src_logs, &dest_parent).unwrap(),
+            DestCheck::Exists
+        );
+
+        let out = export_from(&src_logs, &dest_parent).unwrap();
+        assert_eq!(
+            out,
+            ExportOutcome::Exported {
+                dest_dir: dest_parent.join("logs"),
+                files: 4,
+            }
+        );
+        assert_eq!(
+            fs::read_to_string(dest_parent.join("logs/client.log")).unwrap(),
+            "client new\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dest_parent.join("logs/client.log.1")).unwrap(),
+            "client old\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dest_parent.join("logs/host.log")).unwrap(),
+            "host line\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dest_parent.join("logs/service.log")).unwrap(),
+            "svc line\n"
+        );
+        assert!(!dest_parent.join("logs/ignored").exists());
+
+        // 拒绝导出到源日志目录自身或它的父目录
+        assert_eq!(
+            check_dest(&src_logs, &src_parent).unwrap(),
+            DestCheck::SameDir
+        );
+        assert_eq!(
+            check_dest(&src_logs, &src_logs).unwrap(),
+            DestCheck::SameDir
+        );
+        assert_eq!(
+            export_from(&src_logs, &src_parent).unwrap(),
+            ExportOutcome::SameDir
+        );
+        assert_eq!(
+            export_from(&src_logs, &src_logs).unwrap(),
+            ExportOutcome::SameDir
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

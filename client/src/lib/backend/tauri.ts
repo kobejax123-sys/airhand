@@ -6,7 +6,17 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { Backend, LogLevel, NativeFileDropEvent, PopoutFrames, SavedDevice, ServerConfig, ServerSettings, WindowFrame } from "../api";
+import type {
+  Backend,
+  ExportLogsResult,
+  LogLevel,
+  NativeFileDropEvent,
+  PopoutFrames,
+  SavedDevice,
+  ServerConfig,
+  ServerSettings,
+  WindowFrame,
+} from "../api";
 import { ConsoleLink } from "../console";
 import type { EnhanceLevel } from "../enhance";
 import type { Lang } from "../i18n";
@@ -99,6 +109,14 @@ class DesktopConsole extends ConsoleLink implements Backend {
 
   clearLogs() {
     return invoke<void>("clear_logs");
+  }
+
+  exportLogs() {
+    return invoke<ExportLogsResult>("export_logs");
+  }
+
+  exportLogsTo(destParent: string) {
+    return invoke<ExportLogsResult>("export_logs_to", { destParent });
   }
 
   onLangChanged(cb: (lang: Lang) => void) {

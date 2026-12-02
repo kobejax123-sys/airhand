@@ -70,6 +70,7 @@ dependencies = [
  "fuser",
  "futures-util",
  "glib",
+ "gtk",
  "libc",
  "libpulse-binding",
  "objc2",

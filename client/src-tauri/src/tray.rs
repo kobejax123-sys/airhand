@@ -244,20 +244,6 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         let (id, title, enabled) = crate::clipfiles::macos::menu_item();
         menu.append(&MenuItem::with_id(app, id, title, enabled, None::<&str>)?)?;
     }
-    menu.append(&CheckMenuItem::with_id(
-        app,
-        "logging",
-        tr!("保存运行日志", "Save log files"),
-        true,
-        st.logging,
-        None::<&str>,
-    )?)?;
-    menu.append(&log_level_menu(app, st.log_level)?)?;
-    menu.append(&item(
-        app,
-        "clear_logs",
-        tr!("清空运行日志", "Clear log files"),
-    )?)?;
     menu.append(&language_menu(app)?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     // macOS 的 App 没有卸载程序：在这里一次清理干净（见 crate::uninstall）。直接运行可执行文件（开发时）不提供
@@ -572,36 +558,6 @@ fn windows_to_go_items(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
 
 fn item(app: &AppHandle, id: &str, text: String) -> tauri::Result<MenuItem<Wry>> {
     MenuItem::with_id(app, id, text, true, None::<&str>)
-}
-
-/// 日志等级子菜单
-fn log_level_menu(app: &AppHandle, cur: crate::config::LogLevel) -> tauri::Result<Submenu<Wry>> {
-    use crate::config::LogLevel;
-    let warn = CheckMenuItem::with_id(
-        app,
-        "log_warn",
-        tr!("精简（仅警告和报错）", "Minimal (warnings only)"),
-        true,
-        cur == LogLevel::Warn,
-        None::<&str>,
-    )?;
-    let info = CheckMenuItem::with_id(
-        app,
-        "log_info",
-        tr!("标准（默认）", "Normal (default)"),
-        true,
-        cur == LogLevel::Info,
-        None::<&str>,
-    )?;
-    let debug = CheckMenuItem::with_id(
-        app,
-        "log_debug",
-        tr!("详细（排障细节）", "Debug (troubleshooting)"),
-        true,
-        cur == LogLevel::Debug,
-        None::<&str>,
-    )?;
-    Submenu::with_items(app, tr!("日志等级", "Log level"), true, &[&warn, &info, &debug])
 }
 
 /// 语言子菜单。标题中英并列，看不懂当前语言的人也能找到；选项各用自己的语言书写。

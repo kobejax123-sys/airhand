@@ -8,7 +8,7 @@ import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { api, toProblem, type LogLevel, type Problem, type ServerConfig } from "../lib/api";
 import { focusActive, requestToHost } from "../lib/actions";
 import { setLang, useLang, useT, type Lang } from "../lib/i18n";
-import { problemText } from "../lib/messages";
+import { errorText, problemText } from "../lib/messages";
 import { normalizeFingerprint, validServer } from "../lib/server-config";
 import { serverStatus, store, useStore } from "../lib/store";
 import { THEMES, type Theme } from "../lib/theme";
@@ -103,6 +103,7 @@ function AppMenu({ onClose }: { onClose: () => void }) {
               <span className="am-label">{t("menu.clearLogs")}</span>
               <ClearLogsButton />
             </div>
+            <ExportLogsRow onClose={onClose} />
           </>
         )}
         {/* 设置、本机的控制码、我的设备都在这个文件里 */}
@@ -287,6 +288,99 @@ function ClearLogsButton() {
       {done && <IconCheck size={12} />}
       {done ? t("menu.clearedLogs") : t("menu.clearLogsAction")}
     </button>
+  );
+}
+
+type ExportState = "idle" | "busy" | "done" | "empty";
+type ExportNotice = { kind: "empty" } | { kind: "sameDir" } | { kind: "problem"; value: unknown } | null;
+
+/** 导出本地运行日志目录到用户选择的目录 */
+function ExportLogsRow({ onClose }: { onClose: () => void }) {
+  const t = useT();
+  const [state, setState] = useState<ExportState>("idle");
+  const [notice, setNotice] = useState<ExportNotice>(null);
+
+  useEffect(() => {
+    if (state !== "done" && state !== "empty") return;
+    const timer = window.setTimeout(() => setState("idle"), 1500);
+    return () => clearTimeout(timer);
+  }, [state]);
+
+  const exportNow = () => {
+    if (state === "busy") return;
+    setNotice(null);
+    setState("busy");
+    void api.exportLogs().then(
+      (res) => {
+        if (res.status === "exported") setState("done");
+        else if (res.status === "exists") {
+          setState("idle");
+          onClose();
+          store.setConfirm({ kind: "overwriteLogs", destParent: res.destParent, destDir: res.destDir });
+        } else if (res.status === "empty") {
+          setState("empty");
+          setNotice({ kind: "empty" });
+        } else if (res.status === "sameDir") {
+          setState("idle");
+          setNotice({ kind: "sameDir" });
+        } else {
+          setState("idle");
+        }
+      },
+      (e) => {
+        setState("idle");
+        setNotice({ kind: "problem", value: e });
+      },
+    );
+  };
+
+  const label =
+    state === "busy"
+      ? t("menu.exportingLogs")
+      : state === "done"
+        ? t("menu.exportedLogs")
+        : state === "empty"
+          ? t("menu.exportLogsEmpty")
+          : t("menu.exportLogsAction");
+
+  const button = (
+    <button
+      className={`chip-btn ${state === "done" ? "done" : state === "empty" ? "warn" : ""}`}
+      disabled={state === "busy"}
+      onClick={exportNow}
+    >
+      {state === "done" && <IconCheck size={12} />}
+      {label}
+    </button>
+  );
+
+  if (!notice) {
+    return (
+      <div className="am-row" title={t("menu.exportLogsHint")}>
+        <span className="am-label">{t("menu.exportLogs")}</span>
+        {button}
+      </div>
+    );
+  }
+
+  const warn = notice.kind === "empty";
+  const text =
+    notice.kind === "empty"
+      ? t("menu.exportLogsEmptyHint")
+      : notice.kind === "sameDir"
+        ? t("menu.exportLogsSameDir")
+        : errorText(notice.value);
+
+  return (
+    <div className="am-row am-stack" title={t("menu.exportLogsHint")}>
+      <div className="am-row-line">
+        <span className="am-label">{t("menu.exportLogs")}</span>
+        {button}
+      </div>
+      <div className={`am-error ${warn ? "warn" : ""}`} role={warn ? "status" : "alert"}>
+        {text}
+      </div>
+    </div>
   );
 }
 
