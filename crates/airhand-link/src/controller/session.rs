@@ -861,6 +861,7 @@ pub(super) async fn run(
             st.lock().unwrap().last_msg = Instant::now();
             match msg {
                 HostMsg::Hello(h) => {
+                    info!(sid, codecs = ?h.codecs, "host hello");
                     let max_streams = h.max_streams();
                     let shown = shown_or_current(h.shown, h.current_display);
                     // 对方版本新增的编码格式、系统操作这里用不了；新的平台当作一台普通的电脑
@@ -955,6 +956,14 @@ pub(super) async fn run(
                     }
                 }
                 HostMsg::Encoder(e) => {
+                    info!(
+                        sid,
+                        stream = e.stream,
+                        codec = ?e.codec,
+                        encoder = %e.name,
+                        hardware = e.hardware,
+                        "host encoder"
+                    );
                     let _ = out.event(SessionEvent::Encoder {
                         stream: e.stream,
                         codec: e.codec,

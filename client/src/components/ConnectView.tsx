@@ -7,7 +7,7 @@ import { fmtCode, forgetDevice, openSession, renameDevice, resetDraft, restoreDe
 import { deviceTitle, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { problemText, sessionStateText } from "../lib/messages";
-import { bestCodec } from "../lib/codec";
+import { bestCodec, codecUsable } from "../lib/codec";
 import { CODEC_LABEL, PRESETS, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
 import { store, useSession, useStore, type Draft } from "../lib/store";
@@ -46,13 +46,14 @@ export function ConnectView() {
 
   if (!draft) return null;
   const { digits, preset, pairing } = draft;
-  // 还不知道对方支持什么：先按本机能解码的选，连上后会按双方都支持的重新选（见 RemoteSession.fitCodec）
-  const codec = bestCodec(decoders);
   const code = digits.join("");
   const ready = /^\d{6}$/.test(code) && code[0] !== "0";
   const online = server.state === "connected";
-  // 输入的是我的设备里的：告诉用户是哪台
+  // 输入的是我的设备里的：告诉用户是哪台，并沿用它上次记住的可用编码格式
   const known = ready ? devices.find((d) => d.code === code) : undefined;
+  const savedCodec = known?.quality?.codec;
+  // 还不知道对方支持什么：先按记住的可用编码或本机能解码的选，连上后会按双方都支持的重新选（见 RemoteSession.fitCodec）
+  const codec = savedCodec && codecUsable(savedCodec, decoders) ? savedCodec : bestCodec(decoders);
 
   // 对方要配对码（或者已经粘贴 / 输入了配对码）：显示配对码一栏
   const pairingProblem = error && PAIRING_PROBLEMS.has(error.kind);

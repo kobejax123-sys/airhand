@@ -99,7 +99,69 @@ fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
 }
 
 pub fn has_hardware(codec: Codec) -> bool {
-    !enum_hardware(codec).is_empty()
+    if enum_hardware(codec).is_empty() {
+        return false;
+    }
+    if codec == Codec::H264 {
+        return true;
+    }
+    match MfEncoder::new(codec, 1280, 720, 30, 4000, None) {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::warn!(?codec, "probing hardware encoder failed: {e:#}");
+            false
+        }
+    }
+}
+
+/// AV1 OBU 码流里是否包含 Sequence Header OBU（type = 1）
+fn av1_has_sequence_header(data: &[u8]) -> bool {
+    let mut i = 0usize;
+    while i < data.len() {
+        let h = data[i];
+        let obu_type = (h >> 3) & 0x0f;
+        let has_ext = h & 0x04 != 0;
+        let has_size = h & 0x02 != 0;
+        let mut j = i + 1 + usize::from(has_ext);
+        if j > data.len() {
+            break;
+        }
+        let size = if has_size {
+            let mut v = 0usize;
+            let mut shift = 0u32;
+            let mut done = false;
+            while j < data.len() {
+                let b = data[j];
+                j += 1;
+                v |= usize::from(b & 0x7f) << shift;
+                if b & 0x80 == 0 {
+                    done = true;
+                    break;
+                }
+                shift += 7;
+                if shift >= 28 {
+                    return false;
+                }
+            }
+            if !done {
+                break;
+            }
+            v
+        } else {
+            data.len() - j
+        };
+        let Some(end) = j.checked_add(size) else {
+            break;
+        };
+        if end > data.len() {
+            break;
+        }
+        if obu_type == 1 {
+            return true;
+        }
+        i = end;
+    }
+    false
 }
 
 /// Windows 被标记成了 Windows To Go：`HKLM\SYSTEM\CurrentControlSet\Control` 的 `PortableOperatingSystem` 不为 0。
@@ -682,7 +744,24 @@ impl MfEncoder {
                 Some(g) => enc.encode_gpu(g, key),
                 None => enc.encode(&black, key),
             };
-            test(&mut enc, true).context("test encode failed")?;
+            let smoke = test(&mut enc, true)
+                .context("test encode failed")?
+                .ok_or_else(|| anyhow!("test encode produced no output"))?;
+            if smoke.data.is_empty() {
+                bail!("test encode produced an empty frame");
+            }
+            if !smoke.key {
+                bail!("test encode did not produce a keyframe");
+            }
+            if codec == Codec::AV1 && !av1_has_sequence_header(&smoke.data) {
+                bail!("test encode AV1 keyframe missing sequence header OBU");
+            }
+            let delta = test(&mut enc, false)
+                .context("test delta encode failed")?
+                .ok_or_else(|| anyhow!("test delta encode produced no output"))?;
+            if delta.data.is_empty() {
+                bail!("test delta encode produced an empty frame");
+            }
             // 长期参考帧：标一帧、再只参考它编一帧，编码器报告的要和要求的一样才用（有的编码器认了属性却不照做，
             // 例如 Intel 的 AV1 编码器每一帧都说自己标进了 0 号槽位）。之后的第一帧总是关键帧，这几帧不会发出去
             if enc.ltr_slots > 0 {
@@ -955,8 +1034,8 @@ impl MfEncoder {
                 let has_ps = match self.info.codec {
                     Codec::H264 => annexb_nal_types(&data, false).any(|t| t == 7),
                     Codec::H265 => annexb_nal_types(&data, true).any(|t| t == 33),
-                    // AV1 编码器会在关键帧中自带 Sequence Header OBU
-                    Codec::AV1 | Codec::Unknown(_) => true,
+                    Codec::AV1 => av1_has_sequence_header(&data),
+                    Codec::Unknown(_) => true,
                 };
                 if !has_ps {
                     let mut v = Vec::with_capacity(self.seq_header.len() + data.len());
@@ -1429,5 +1508,20 @@ mod tests {
             any || !hw,
             "there's a hardware H.264 encoder but GPU zero-copy didn't work"
         );
+    }
+
+    #[test]
+    fn av1_sequence_header_obu_detection() {
+        // TD OBU (type=2, size=0) + Sequence Header OBU (type=1, size=3) + Frame OBU (type=6, size=2)
+        let with_seq = [0x12, 0x00, 0x0a, 0x03, 0x11, 0x22, 0x33, 0x32, 0x02, 0xaa, 0xbb];
+        assert!(av1_has_sequence_header(&with_seq));
+
+        // 仅 TD OBU + Frame OBU（无 Sequence Header）
+        let without_seq = [0x12, 0x00, 0x32, 0x02, 0xaa, 0xbb];
+        assert!(!av1_has_sequence_header(&without_seq));
+
+        // 空数据或截断的 OBU 头
+        assert!(!av1_has_sequence_header(&[]));
+        assert!(!av1_has_sequence_header(&[0x0a, 0x05, 0x01]));
     }
 }

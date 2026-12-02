@@ -30,15 +30,18 @@ interface VideoOptions {
   resized(w: number, h: number): void;
   /** 增强（默认用 enhance.ts 的；测试里换掉）：返回画好的 canvas，null 时照原来的方法画 */
   enhance?: (frame: VideoFrame, w: number, h: number, level: EnhanceLevel) => OffscreenCanvas | null;
+  /** 非 H.264 格式收到画面但迟迟未解出第一帧时的自动降级超时（毫秒，默认 3500） */
+  decodeTimeoutMs?: number;
 }
 const MAX_QUEUED = 120;
 const MAX_BYTES = 32 * 1024 * 1024;
+const DEFAULT_DECODE_TIMEOUT_MS = 3500;
 export class VideoPlayer {
   decodeAvg = 0;
   private options: VideoOptions;
   private decoder: VideoDecoder | null = null;
   private configKey = "";
-  private codec: Codec = "h264";
+  private codec: Codec | null = null;
   private avc = false;
   private waitKey = true;
   private chunks = 0;
@@ -48,6 +51,7 @@ export class VideoPlayer {
   private queue: PendingVideo[] = [];
   private queuedBytes = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private fallbackTimer: ReturnType<typeof setTimeout> | undefined;
   /** 最后画的一帧（重画用） */
   private last: VideoFrame | null = null;
   private frameW = 0;
@@ -65,12 +69,31 @@ export class VideoPlayer {
     this.decoder = null; // reject any late callback from the old decoder
     if (decoder && decoder.state !== "closed") decoder.close();
     this.configKey = "";
+    this.codec = null;
     this.waitKey = true;
+    this.chunks = 0;
+    this.decoded = 0;
+    this.configuredAt = 0;
     this.pending.clear();
     clearTimeout(this.timer);
     this.timer = undefined;
+    this.clearFallback();
     this.queue = [];
     this.queuedBytes = 0;
+  }
+
+  private clearFallback() {
+    clearTimeout(this.fallbackTimer);
+    this.fallbackTimer = undefined;
+  }
+
+  private armFallback(codec: Codec) {
+    if (codec === "h264" || this.decoded > 0 || this.fallbackTimer !== undefined) return;
+    const ms = this.options.decodeTimeoutMs ?? DEFAULT_DECODE_TIMEOUT_MS;
+    this.fallbackTimer = setTimeout(() => {
+      this.fallbackTimer = undefined;
+      if (this.decoded === 0 && this.codec === codec) this.unsupported(codec);
+    }, ms);
   }
 
   /** 画面不要了：连最后一帧也放掉 */
@@ -93,6 +116,11 @@ export class VideoPlayer {
 
   /** 一个画面包：头 + 码流（见 media.ts） */
   push(h: VideoHeader, data: Uint8Array) {
+    if (h.codec !== this.codec) {
+      if (this.codec !== null) this.reset();
+      this.codec = h.codec;
+    }
+    this.armFallback(h.codec);
     const hostUs = h.captureUs;
     const v: PendingVideo = {
       key: h.key, codec: h.codec, seq: h.seq, width: h.width, height: h.height, hostUs, data, due: 0,
@@ -164,8 +192,13 @@ export class VideoPlayer {
       return;
     }
     const decoder = this.decoder!;
-    if (this.decoded === 0 && this.chunks >= 10 && performance.now() - this.configuredAt > 2000) {
-      this.unsupported(this.codec);
+    const active = this.codec ?? v.codec;
+    if (
+      this.decoded === 0 &&
+      ((active !== "h264" && this.chunks >= 1) || this.chunks >= 10) &&
+      performance.now() - this.configuredAt > 2000
+    ) {
+      this.unsupported(active);
       return;
     }
     if (decoder.decodeQueueSize > 8) { this.reset(); this.options.requestKeyframe(); return; }
@@ -195,7 +228,10 @@ export class VideoPlayer {
       decoder = new VideoDecoder({
         output: (frame) => {
           if (this.decoder !== decoder) { frame.close(); return; }
-          if (this.decoded++ === 0) this.options.recovered();
+          if (this.decoded++ === 0) {
+            this.clearFallback();
+            this.options.recovered();
+          }
           this.draw(frame);
         },
         error: (e) => {

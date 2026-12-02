@@ -149,3 +149,53 @@ test("画面增强：canvas 变成显示的大小、用最后一帧马上重画�
     (globalThis as any).EncodedVideoChunk = chunks;
   }
 });
+
+test("非 H.264 画面一直未解出首帧（缺关键帧或静止少帧）时超时自动降级，切回可用编码后不再误报", async () => {
+  const previous = (globalThis as any).VideoDecoder;
+  const chunks = (globalThis as any).EncodedVideoChunk;
+  const decoders: any[] = [];
+  (globalThis as any).VideoDecoder = class {
+    state = "unconfigured";
+    decodeQueueSize = 0;
+    callbacks: any;
+    constructor(callbacks: any) { this.callbacks = callbacks; decoders.push(this); }
+    configure() { this.state = "configured"; }
+    close() { this.state = "closed"; }
+    decode() {}
+  };
+  (globalThis as any).EncodedVideoChunk = class { constructor(_: any) {} };
+  const unsupported: string[] = [];
+  const player = new VideoPlayer({
+    canvas: { width: 16, height: 16 } as any,
+    ctx: { drawImage() {} } as any,
+    sync: { onVideo: (_h: number, now: number) => now } as any,
+    requestKeyframe() {},
+    unsupported(c) { unsupported.push(c); },
+    recovered() {},
+    resized() {},
+    decodeTimeoutMs: 25,
+  });
+  try {
+    // 场景 1：只收到非关键帧（waitKey 一直拦截），也要能超时降级
+    player.push({ seq: 1, key: false, codec: "av1", width: 1280, height: 720, captureUs: 0 }, new Uint8Array(1));
+    await new Promise((r) => setTimeout(r, 45));
+    assert.deepEqual(unsupported, ["av1"]);
+
+    // 场景 2：仅收到 1 个关键帧（< 10 帧）但解码器迟迟不出帧，同样触发降级
+    player.push({ seq: 2, key: true, codec: "av1", width: 1280, height: 720, captureUs: 0 }, new Uint8Array(1));
+    await new Promise((r) => setTimeout(r, 45));
+    assert.deepEqual(unsupported, ["av1", "av1"]);
+
+    // 场景 3：切到 h265 后解出了 1 帧，不再触发降级
+    player.push({ seq: 3, key: true, codec: "h265", width: 1280, height: 720, captureUs: 0 }, new Uint8Array(1));
+    decoders.at(-1).callbacks.output({
+      timestamp: 3000, displayWidth: 1280, displayHeight: 720, close() {},
+    });
+    await new Promise((r) => setTimeout(r, 45));
+    assert.deepEqual(unsupported, ["av1", "av1"]);
+  } finally {
+    player.dispose();
+    (globalThis as any).VideoDecoder = previous;
+    (globalThis as any).EncodedVideoChunk = chunks;
+  }
+});
