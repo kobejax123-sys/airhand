@@ -18,21 +18,19 @@ use anyhow::Result;
 use quinn::{ClientConfig, Connection, Endpoint};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 use super::tls::{Cert, SERVER_NAME, client_config};
 use super::{
-    AuxKeep, Paths, ProbeEvent, ProbeKind, Punch, bind_aux, candidates, primary_public_v4,
-    probe_token, spray_ports, usable,
+    AuxKeep, LEAD_MAX, LEAD_MIN, Paths, ProbeEvent, ProbeKind, Punch, bind_aux, candidates,
+    primary_public_v4, probe_token, spray_ports, usable,
 };
 use crate::lanes::{Feed, accept_direct, open_lane};
 
 /// 最多花这么久连被控端的直连（含错峰等待，被控端那边在收到回答后再等 8 秒）
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// 回复候选地址后，等被控端先发出第一批敲门包的错峰时间范围与余量
-/// （按端到端中转 RTT 估算，确保中转晚高峰抖动到 1～2 秒时也不会提前撞死被控端的多层 NAT）
-const LEAD_MIN: Duration = Duration::from_millis(80);
-const LEAD_MAX: Duration = Duration::from_millis(2500);
+/// 错峰等待超过估算的中转往返时间的余量
 const LEAD_MARGIN: Duration = Duration::from_millis(100);
 /// 控制端发打洞探测包的间隔与最大轮数
 const PROBE_EVERY: Duration = Duration::from_millis(80);
@@ -99,11 +97,6 @@ pub(crate) async fn run(s: Session) {
         // 先注册探测监听再发回答：局域网或本机回环时被控端的第一个敲门包几毫秒就到
         let token = probe_token(&offer.cert, &cert.fingerprint, offer.round);
         let (mut probes, _probe_guard) = punch.listen(token);
-        answer(DirectOffer {
-            round: offer.round,
-            addrs: ours,
-            cert: cert.fingerprint,
-        });
         let addrs = usable(&offer.addrs, &endpoint);
         // 优先取实测端到端中转延迟（含本端到中转与中转到被控端两段）；还没量到时按本端到中转 RTT 的两倍估算
         let e2e_ms = u64::from(relay_rtt_ms.load(Ordering::Relaxed));
@@ -114,6 +107,13 @@ pub(crate) async fn run(s: Session) {
             hop_rtt.saturating_mul(2)
         };
         let lead = est.saturating_add(LEAD_MARGIN).clamp(LEAD_MIN, LEAD_MAX);
+        let lead_until = Instant::now() + lead;
+        answer(DirectOffer {
+            round: offer.round,
+            addrs: ours,
+            cert: cert.fingerprint,
+            lead_ms: Some(lead.as_millis() as u16),
+        });
         debug!(
             session_id,
             round = offer.round,
@@ -133,7 +133,7 @@ pub(crate) async fn run(s: Session) {
                 &addrs,
                 token,
                 &mut probes,
-                lead,
+                lead_until,
             ) => c,
             // 被控端已经开始下一轮了
             o = offers.recv() => {
@@ -222,7 +222,7 @@ async fn connect(
     addrs: &[SocketAddr],
     token: [u8; 16],
     probes: &mut mpsc::Receiver<ProbeEvent>,
-    lead: Duration,
+    lead_until: Instant,
 ) -> Result<(Connection, Option<AuxKeep>)> {
     if addrs.is_empty() {
         return Err(anyhow::anyhow!("the host has no usable address"));
@@ -299,7 +299,9 @@ async fn connect(
         // 若期间就已经收到被控端的敲门包，立刻提前唤醒并开始建连
         debug!(
             session_id,
-            lead_ms = lead.as_millis() as u64,
+            lead_ms = lead_until
+                .saturating_duration_since(Instant::now())
+                .as_millis() as u64,
             ?addrs,
             "waiting briefly before direct probing so the host punches first"
         );
@@ -308,7 +310,7 @@ async fn connect(
             Aux(usize, ProbeEvent),
         }
         let early = tokio::select! {
-            _ = tokio::time::sleep(lead) => None,
+            _ = tokio::time::sleep_until(lead_until) => None,
             ev = probes.recv() => ev.map(Early::Primary),
             Some((idx, ev)) = aux_probes.recv() => Some(Early::Aux(idx, ev)),
         };
@@ -595,7 +597,7 @@ mod tests {
             &[nat_addr],
             token,
             &mut probes,
-            Duration::from_millis(80),
+            Instant::now() + Duration::from_millis(80),
         )
         .await
         .unwrap();
@@ -683,7 +685,7 @@ mod tests {
                 &[nat_addr],
                 token,
                 &mut probes,
-                Duration::from_millis(80),
+                Instant::now() + Duration::from_millis(80),
             ),
         )
         .await

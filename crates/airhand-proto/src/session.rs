@@ -292,6 +292,9 @@ pub struct DirectOffer {
     /// 本端直连用的 TLS 证书（临时生成的、自签名的）的 SHA-256：对面只认它
     #[cbor(n(2), with = "minicbor::bytes")]
     pub cert: [u8; 32],
+    /// 控制端回答时带上的错峰等待（毫秒），供被控端计算本轮超时
+    #[cbor(n(3), default)]
+    pub lead_ms: Option<u16>,
 }
 
 /// [`DirectOffer`] 里最多这么多个地址（多出来的不用）

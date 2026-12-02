@@ -25,6 +25,7 @@ mod socket;
 pub(crate) mod tls;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
 
 use airhand_proto::session::MAX_DIRECT_ADDRS;
 use quinn::{Connection, Endpoint};
@@ -34,6 +35,10 @@ pub use crate::paths::Paths;
 pub use host::{DirectHub, HostLink};
 pub use socket::Punch;
 pub(crate) use socket::{AuxKeep, ProbeEvent, ProbeKind, bind, bind_aux, probe_token};
+
+/// 控制端等被控端先发探测包的时间范围
+pub(crate) const LEAD_MIN: Duration = Duration::from_millis(80);
+pub(crate) const LEAD_MAX: Duration = Duration::from_millis(2500);
 
 /// 问路由用的公网地址（[`route_ip`]：UDP 的 connect 不发包，哪个公网地址都行）
 const PUBLIC_V4: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53);

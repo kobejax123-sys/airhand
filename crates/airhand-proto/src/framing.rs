@@ -524,15 +524,38 @@ mod tests {
                 "[2001:db8::7]:4433".parse().unwrap(),
             ],
             cert: [0xc5; 32],
+            lead_ms: None,
         };
         let h = HostMsg::Direct(offer.clone());
         assert_eq!(h.lane(), SessionLane::Control);
         let back: HostMsg = next(&mut &encode(&h)[..]);
         assert!(matches!(back, HostMsg::Direct(ref o) if *o == offer));
-        let c = ControllerMsg::Direct(offer.clone());
+        let answer = DirectOffer {
+            lead_ms: Some(2500),
+            ..offer.clone()
+        };
+        let c = ControllerMsg::Direct(answer.clone());
         assert_eq!(c.lane(), SessionLane::Control);
         let back: ControllerMsg = next(&mut &encode(&c)[..]);
-        assert!(matches!(back, ControllerMsg::Direct(ref o) if *o == offer));
+        assert!(matches!(back, ControllerMsg::Direct(ref o) if *o == answer));
+
+        // 旧版只编 3 个字段的 DirectOffer（无 lead_ms）仍能正常解码为 None
+        #[derive(minicbor::Encode)]
+        struct OldOffer {
+            #[n(0)]
+            round: u32,
+            #[n(1)]
+            addrs: Vec<std::net::SocketAddr>,
+            #[cbor(n(2), with = "minicbor::bytes")]
+            cert: [u8; 32],
+        }
+        let legacy = encode(&OldOffer {
+            round: offer.round,
+            addrs: offer.addrs.clone(),
+            cert: offer.cert,
+        });
+        let back: DirectOffer = decode_known(&legacy[PREFIX..]).unwrap();
+        assert_eq!(back, offer);
     }
 
     /// 画面路径变更通知走控制通道且旧版不认识时可安全跳过

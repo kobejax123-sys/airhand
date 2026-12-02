@@ -24,8 +24,8 @@ use tracing::{debug, info, warn};
 use super::select::{PROBE_EVERY, Selector, Switch};
 use super::tls::{self, Cert};
 use super::{
-    AuxKeep, ProbeKind, Punch, Via, bind_aux, candidates, primary_public_v4, probe_token,
-    spray_ports, usable,
+    AuxKeep, LEAD_MAX, LEAD_MIN, ProbeKind, Punch, Via, bind_aux, candidates, primary_public_v4,
+    probe_token, spray_ports, usable,
 };
 use crate::clock::now_us;
 use crate::host::{Acks, Outbox, Request};
@@ -40,7 +40,9 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// 收到控制端的回答之后最多等它连过来这么久；连过来的连接最多等它的回答这么久（回答和连接谁先到都可能）
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// 第 1 轮常规打洞的快速超时：正常网络 1 秒内即可直连，超时后迅速切入第 2 轮增强打洞
-const ROUND_1_TIMEOUT: Duration = Duration::from_millis(1800);
+const ROUND_1_TIMEOUT: Duration = Duration::from_millis(1200);
+/// 第 2 轮增强打洞的超时：喷洒 2 遍约 2.56 秒，留出握手余量后未中迅速换端口重试第 3 轮
+const ROUND_2_TIMEOUT: Duration = Duration::from_millis(4000);
 /// 打洞探测包每隔这么久发一轮，发这么多轮（约 3.2 秒）
 const PUNCH_EVERY: Duration = Duration::from_millis(80);
 const PUNCHES: usize = 40;
@@ -52,10 +54,10 @@ const AUX_PUNCH_EVERY: Duration = Duration::from_millis(500);
 const AUX_PUNCHES: usize = 5;
 /// 直连断了之后过这么久再来一轮
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
-/// 打不通（例如对称 NAT 或中转偶发抖动）：第 1 轮失败后立即转入第 2 轮增强打洞，之后间隔拉长，最后不再试
+/// 打不通（例如对称 NAT 或中转偶发抖动）：第 1、2 轮未中尽快切入下一轮换端口重试，第 3 轮后再拉长间隔，最后不再试
 const RETRY_AFTER_FAILURE: [Duration; 3] = [
     Duration::from_millis(150),
-    Duration::from_secs(6),
+    Duration::from_millis(300),
     Duration::from_secs(20),
 ];
 
@@ -220,6 +222,7 @@ pub(crate) async fn run(mut s: Session) {
             round,
             addrs: ours,
             cert: hub.cert.fingerprint,
+            lead_ms: None,
         };
         if s.out.send(&HostMsg::Direct(offer)).is_err() {
             return;
@@ -441,10 +444,15 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
         }
         std::future::pending::<()>().await
     };
-    let wait_budget = if round == 1 {
-        ROUND_1_TIMEOUT
-    } else {
-        CONNECT_TIMEOUT
+    // 快速轮次的超时已经包含最短错峰时间。旧控制端未报告时按最大值留出余量。
+    let lead = answer.lead_ms.map_or(LEAD_MAX, |ms| {
+        Duration::from_millis(u64::from(ms)).min(LEAD_MAX)
+    });
+    let extra_lead = lead.saturating_sub(LEAD_MIN);
+    let wait_budget = match round {
+        1 => ROUND_1_TIMEOUT + extra_lead,
+        2 => ROUND_2_TIMEOUT + extra_lead,
+        _ => CONNECT_TIMEOUT,
     };
     let res = tokio::time::timeout(wait_budget, async {
         tokio::select! {
