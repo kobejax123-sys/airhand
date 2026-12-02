@@ -67,6 +67,7 @@ fn incoming(
         kick,
         direct: None,
         file_limit: host.file_limit,
+        sessions: Default::default(),
     };
     (inc, kick_tx)
 }

@@ -271,6 +271,10 @@ pub struct Encoder {
     source: Option<u64>,
     /// 直接编码 GPU 上的画面（GPU 零拷贝）
     gpu: bool,
+    /// 创建时请求了硬件编码但初始化失败回退到了软件编码（用于上层熔断计数）
+    hw_fallback: bool,
+    /// 创建时请求了 Windows 硬件 GPU 零拷贝但失败回退到了内存输入（用于上层熔断计数）
+    gpu_fallback: bool,
 }
 
 impl Encoder {
@@ -321,7 +325,11 @@ impl Encoder {
                 Box::new(software::OpenH264Encoder::new(w, h, s.fps, kbps).context("OpenH264")?)
             }
         };
-        let gpu = gpu.is_some() && inner.takes_gpu();
+        let gpu_wanted = gpu.is_some();
+        let gpu = gpu_wanted && inner.takes_gpu();
+        let hw_fallback =
+            cfg!(any(windows, target_os = "macos")) && allow_hw && !inner.info().hardware;
+        let gpu_fallback = cfg!(windows) && allow_hw && gpu_wanted && inner.info().hardware && !gpu;
         let i = inner.info();
         let took_ms = started.elapsed().as_millis() as u64;
         info!(encoder = %i.name, hw = i.hardware, gpu, codec = ?i.codec, src_w, src_h, w, h, kbps, took_ms, "encoder created");
@@ -336,6 +344,8 @@ impl Encoder {
             codec: s.codec,
             source: frame.gpu.as_ref().map(GpuFrame::source),
             gpu,
+            hw_fallback,
+            gpu_fallback,
         })
     }
 
@@ -355,6 +365,16 @@ impl Encoder {
     /// 画面不离开显卡（GPU 零拷贝）
     pub fn uses_gpu(&self) -> bool {
         self.gpu
+    }
+
+    /// 创建时请求了硬件编码，但初始化失败回退到了软件编码
+    pub fn hw_fallback(&self) -> bool {
+        self.hw_fallback
+    }
+
+    /// 创建时请求了硬件 GPU 零拷贝，但初始化失败回退到了内存输入
+    pub fn gpu_fallback(&self) -> bool {
+        self.gpu_fallback
     }
 
     pub fn set_bitrate(&mut self, kbps: u32) {

@@ -181,6 +181,8 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
         audio::QUEUE,
         |admitted, senders| {
             let mut desktop = Desktop::new(session_id, senders, slot);
+            // 接替同控制端旧会话时 confirmed() 会早于 start() 调用，提前填入防窥初始诉求
+            desktop.privacy_at_start = admitted.privacy;
             desktop.identity = Some((gate.clone(), ip, admitted.clone()));
             desktop
         },

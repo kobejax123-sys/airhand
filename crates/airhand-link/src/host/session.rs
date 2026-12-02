@@ -20,10 +20,12 @@
 //! 协议加了新的控制端消息，读任务里的 `match` 编译不过：在那里决定它是什么 [`Request`]（或者协议层自己处理），
 //! 各平台跟着实现，不会一边做了、一边忘了。
 
+use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use airhand_proto::handshake::PublicKey;
 use airhand_proto::session::{ByeReason, HostMsg, InputEvent, QualitySettings, StreamView};
 use anyhow::{Result, bail};
 use bytes::Bytes;
@@ -125,8 +127,145 @@ use super::{Admission, Gate, Incoming};
 pub const PEER_TIMEOUT: Duration = Duration::from_secs(30);
 /// 这么久等不到控制端的确认（见 `airhand_proto::handshake` 的"确认"）就结束会话
 pub const CONFIRM_TIMEOUT: Duration = crate::secure::STEP_TIMEOUT;
+/// 同控制端快速重连时，等待旧会话释放管线（例如关闭硬件编码器）的上限
+pub const REPLACE_TIMEOUT: Duration = Duration::from_secs(5);
 /// 多久检查一次是不是失联了
 const WATCHDOG: Duration = Duration::from_secs(5);
+
+/// 等待 `watch::Receiver<bool>` 变为 `true`，立刻释放内部读锁避免 `watch::Ref` 破坏 future 的 `Send`。
+async fn wait_true(
+    rx: &mut watch::Receiver<bool>,
+) -> std::result::Result<(), watch::error::RecvError> {
+    rx.wait_for(|&v| v).await.map(|_| ())
+}
+
+/// 按控制端公钥登记的活跃会话：同一控制端快速重连时，新会话在收到加密确认后通知旧会话退出并等待其释放管线，
+/// 避免新旧会话并发争抢硬件编码器，同时挡住重放握手把正常会话踢断。
+#[derive(Clone, Default)]
+pub struct ActiveSessions {
+    inner: Arc<Mutex<HashMap<PublicKey, KeyState>>>,
+}
+
+#[derive(Default)]
+struct KeyState {
+    current: Option<SessionEntry>,
+    /// 正在收尾（`platform.stop()`）的旧会话完成通知，防止连续重连时漏等更早的会话
+    draining: Vec<watch::Receiver<bool>>,
+}
+
+struct SessionEntry {
+    session_id: u64,
+    replace: watch::Sender<bool>,
+    done: watch::Receiver<bool>,
+}
+
+/// 活跃会话的登记凭证：在 `platform.stop().await` 之后（或任务被取消时）释放，通知等待接替的新会话。
+struct SessionGuard {
+    sessions: ActiveSessions,
+    key: PublicKey,
+    session_id: u64,
+    done: watch::Sender<bool>,
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        let _ = self.done.send(true);
+        let mut map = self
+            .sessions
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(state) = map.get_mut(&self.key) {
+            if state
+                .current
+                .as_ref()
+                .is_some_and(|e| e.session_id == self.session_id)
+            {
+                state.current = None;
+            }
+            state.draining.retain(|rx| !*rx.borrow());
+            if state.current.is_none() && state.draining.is_empty() {
+                map.remove(&self.key);
+            }
+        }
+    }
+}
+
+impl ActiveSessions {
+    /// 若该控制端当前没有活跃或正在收尾的会话，原子登记并返回凭证（可走 0-RTT 直接启动）。
+    fn try_claim(
+        &self,
+        key: PublicKey,
+        session_id: u64,
+    ) -> Option<(SessionGuard, watch::Receiver<bool>)> {
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(state) = map.get_mut(&key) {
+            state.draining.retain(|rx| !*rx.borrow());
+            if state.current.is_some() || !state.draining.is_empty() {
+                return None;
+            }
+        }
+        let (replace_tx, replace_rx) = watch::channel(false);
+        let (done_tx, done_rx) = watch::channel(false);
+        map.insert(
+            key,
+            KeyState {
+                current: Some(SessionEntry {
+                    session_id,
+                    replace: replace_tx,
+                    done: done_rx,
+                }),
+                draining: Vec::new(),
+            },
+        );
+        Some((
+            SessionGuard {
+                sessions: self.clone(),
+                key,
+                session_id,
+                done: done_tx,
+            },
+            replace_rx,
+        ))
+    }
+
+    /// 确认新会话为本人后接替登记：通知旧会话退出，并返回所有尚未释放完管线的旧会话完成通知。
+    fn replace(
+        &self,
+        key: PublicKey,
+        session_id: u64,
+    ) -> (
+        SessionGuard,
+        watch::Receiver<bool>,
+        Vec<watch::Receiver<bool>>,
+    ) {
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let state = map.entry(key).or_default();
+        if let Some(prev) = state.current.take() {
+            let _ = prev.replace.send(true);
+            state.draining.push(prev.done);
+        }
+        state.draining.retain(|rx| !*rx.borrow());
+        let draining = state.draining.clone();
+        let (replace_tx, replace_rx) = watch::channel(false);
+        let (done_tx, done_rx) = watch::channel(false);
+        state.current = Some(SessionEntry {
+            session_id,
+            replace: replace_tx,
+            done: done_rx,
+        });
+        (
+            SessionGuard {
+                sessions: self.clone(),
+                key,
+                session_id,
+                done: done_tx,
+            },
+            replace_rx,
+            draining,
+        )
+    }
+}
 
 /// 控制端要被控端做的事（会话开始之后才有，见模块说明）
 #[derive(Debug, Clone, PartialEq)]
@@ -207,8 +346,9 @@ pub trait Platform: Send {
     type Event: Send;
 
     /// 控制端确认了握手（见 `airhand_proto::handshake` 的"确认"）：是真的在连，这时才在托盘、列表里显示它、
-    /// 提醒本机用户。会话这时已经开始了（[`Platform::start`] 在确认之前：重放的握手消息看不到画面，
-    /// 只是让本机白编码一会儿）
+    /// 提醒本机用户。无同控制端旧会话时 [`Platform::start`] 在确认之前（重放的握手消息看不到画面，只是让本机
+    /// 白编码一会儿）；存在同控制端旧会话时会先等确认并调用这里接管在线/防窥状态，再等旧会话退出后调用 `start`，
+    /// 因此实现不能假设 `start` 一定早于 `confirmed`
     fn confirmed(&mut self) {}
 
     /// 画面确认交给谁。会话一开始取一次；确认在读任务里就交给它，不经过 [`Platform::request`]
@@ -262,6 +402,7 @@ where
 {
     let session_id = inc.session_id;
     let mut kick = inc.kick.clone();
+    let sessions = inc.sessions.clone();
     let (mut io, admitted) = match HostStreams::open(&inc, video_queue, audio_queue, gate).await {
         Ok(r) => r,
         Err(e) => {
@@ -274,6 +415,9 @@ where
     }
     let out = io.out.clone();
     let started = io.started();
+    // guard 声明在 platform 之前：正常结束时在 platform.stop() 之后显式释放，
+    // 任务被取消时也会先 drop platform 再 drop guard 唤醒等待接替的新会话
+    let mut guard: Option<SessionGuard> = None;
     let mut platform = platform(
         &admitted,
         Senders {
@@ -291,11 +435,15 @@ where
         &mut io.incoming,
         &mut kick,
         &mut io.writer,
+        &sessions,
+        &mut guard,
         &|| started.notify_one(),
     )
     .await;
-    // 先停掉还拿着发送端的东西，写任务才能把排着的（例如 Bye）发完
+    // 先停掉还拿着发送端的东西，写任务才能把排着的（例如 Bye）发完；
+    // 停完编码管线再释放 guard，通知接替的新会话可以安全创建硬件编码器
     platform.stop().await;
+    drop(guard);
     drop(out);
     io.close(session_id, result).await
 }
@@ -311,6 +459,8 @@ async fn drive<P: Platform>(
     incoming: &mut ControllerReceiver,
     kick: &mut watch::Receiver<ByeReason>,
     writer: &mut Writer,
+    sessions: &ActiveSessions,
+    guard: &mut Option<SessionGuard>,
     started: &(dyn Fn() + Sync),
 ) -> Result<()> {
     // 本机用户可能在端到端握手期间已经点了断开，不能先开始采集再处理这个通知。
@@ -318,11 +468,113 @@ async fn drive<P: Platform>(
         out.send(&HostMsg::Bye(*kick.borrow_and_update()))?;
         return Ok(());
     }
+    let mut confirm = incoming.confirmation();
+    let mut confirmed = false;
+    let confirm_by = Instant::now() + CONFIRM_TIMEOUT;
+    // 被控端服务还在（踢人的发送端还在）
+    let mut kickable = true;
+
+    let mut replaced = match sessions.try_claim(admitted.key, session_id) {
+        Some((g, rx)) => {
+            *guard = Some(g);
+            rx
+        }
+        None => {
+            // 已有同控制端的会话在运行或收尾：先等加密确认（挡住重放握手踢掉正常会话），
+            // 再通知旧会话退出并等待其管线释放，避免新旧会话并发争抢硬件编码器
+            info!(
+                session_id,
+                "an active session exists for this controller, waiting for confirmation before replacing"
+            );
+            loop {
+                if kick.has_changed().unwrap_or(false) {
+                    out.send(&HostMsg::Bye(*kick.borrow_and_update()))?;
+                    return Ok(());
+                }
+                tokio::select! {
+                    c = &mut confirm => {
+                        if c.is_err() {
+                            return Ok(());
+                        }
+                        confirmed = true;
+                        info!(session_id, "the controller confirmed the handshake");
+                        break;
+                    }
+                    () = tokio::time::sleep_until(confirm_by) => {
+                        bail!("the controller didn't confirm the handshake");
+                    }
+                    changed = kick.changed(), if kickable => {
+                        if changed.is_err() {
+                            kickable = false;
+                            continue;
+                        }
+                        let reason = *kick.borrow_and_update();
+                        info!(session_id, ?reason, "the local user disconnected the controller");
+                        out.send(&HostMsg::Bye(reason))?;
+                        return Ok(());
+                    }
+                    e = writer.failed() => return Err(e),
+                }
+            }
+            // 先让新会话完成 confirmed（进入在线计数与防窥持有），避免旧会话退出瞬间触发锁屏或退出防窥
+            platform.confirmed();
+            let (g, mut rx, draining) = sessions.replace(admitted.key, session_id);
+            *guard = Some(g);
+            if !draining.is_empty() {
+                let wait_all = async {
+                    for mut done in draining {
+                        let _ = wait_true(&mut done).await;
+                    }
+                };
+                tokio::pin!(wait_all);
+                let deadline = Instant::now() + REPLACE_TIMEOUT;
+                let mut wait_replaceable = true;
+                loop {
+                    if kick.has_changed().unwrap_or(false) {
+                        out.send(&HostMsg::Bye(*kick.borrow_and_update()))?;
+                        return Ok(());
+                    }
+                    tokio::select! {
+                        () = &mut wait_all => break,
+                        () = tokio::time::sleep_until(deadline) => {
+                            warn!(
+                                session_id,
+                                timeout_ms = REPLACE_TIMEOUT.as_millis() as u64,
+                                "timed out waiting for previous controller session to stop, continuing"
+                            );
+                            break;
+                        }
+                        changed = wait_true(&mut rx), if wait_replaceable => {
+                            if changed.is_err() {
+                                wait_replaceable = false;
+                                continue;
+                            }
+                            info!(session_id, "replaced by a newer session while waiting for previous session");
+                            bail!("replaced by a newer session from the same controller");
+                        }
+                        changed = kick.changed(), if kickable => {
+                            if changed.is_err() {
+                                kickable = false;
+                                continue;
+                            }
+                            let reason = *kick.borrow_and_update();
+                            info!(session_id, ?reason, "the local user disconnected the controller");
+                            out.send(&HostMsg::Bye(reason))?;
+                            return Ok(());
+                        }
+                        e = writer.failed() => return Err(e),
+                    }
+                }
+            }
+            rx
+        }
+    };
+
     incoming.set_acks(platform.acks());
     if let Some(mic) = platform.mic() {
         incoming.set_mic(mic);
     }
-    // 不等确认就开始（见模块说明）
+    // 无旧会话时不等确认就开始（见模块说明）；有旧会话时上面已确认并等旧会话释放完毕
     platform
         .start(Start {
             settings: admitted.settings,
@@ -331,15 +583,18 @@ async fn drive<P: Platform>(
             privacy: admitted.privacy,
         })
         .await?;
+    if *replaced.borrow() {
+        info!(
+            session_id,
+            "replaced by a newer session during start, skipping direct setup"
+        );
+        bail!("replaced by a newer session from the same controller");
+    }
     info!(session_id, "session started");
     started();
-    let mut confirm = incoming.confirmation();
-    let mut confirmed = false;
-    let confirm_by = Instant::now() + CONFIRM_TIMEOUT;
     let mut watchdog = tokio::time::interval(WATCHDOG);
     watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    // 被控端服务还在（踢人的发送端还在）
-    let mut kickable = true;
+    let mut replaceable = true;
 
     loop {
         if kick.has_changed().unwrap_or(false) {
@@ -362,6 +617,14 @@ async fn drive<P: Platform>(
             req = incoming.recv() => {
                 let Some(req) = req else { return Ok(()) };
                 platform.request(req).await?;
+            }
+            changed = wait_true(&mut replaced), if replaceable => {
+                if changed.is_err() {
+                    replaceable = false;
+                    continue;
+                }
+                info!(session_id, "replaced by a newer session from the same controller");
+                bail!("replaced by a newer session from the same controller");
             }
             changed = kick.changed(), if kickable => {
                 // 发送端不在了：被控端服务正在结束，会话随之被取消
@@ -426,6 +689,8 @@ mod tests {
     struct Fake {
         log: Log,
         events: mpsc::Receiver<u32>,
+        /// 控制 `stop()` 何时完成（模拟慢编码器关闭）
+        stop_gate: Option<oneshot::Receiver<()>>,
     }
 
     impl Acks for Log {
@@ -461,7 +726,11 @@ mod tests {
             }
             Ok(())
         }
-        async fn stop(self) {}
+        async fn stop(self) {
+            if let Some(gate) = self.stop_gate {
+                let _ = gate.await;
+            }
+        }
     }
 
     /// 一个跑着的会话：往里发控制端的消息、踢人，看平台和控制端收到了什么
@@ -503,6 +772,16 @@ mod tests {
 
     /// 还没确认的会话（[`Harness::confirm`]）
     fn unconfirmed(admission: Admission) -> Harness {
+        spawn_harness(7, [1; 32], admission, ActiveSessions::default(), None)
+    }
+
+    fn spawn_harness(
+        session_id: u64,
+        key: PublicKey,
+        admission: Admission,
+        sessions: ActiveSessions,
+        stop_gate: Option<oneshot::Receiver<()>>,
+    ) -> Harness {
         let log = Log::default();
         let (to_host, control_in) = mpsc::channel(16);
         let (events_tx, events) = mpsc::channel(16);
@@ -517,21 +796,30 @@ mod tests {
         let mut platform = Fake {
             log: log.clone(),
             events,
+            stop_gate,
         };
+        let mut adm = admitted(admission);
+        adm.key = key;
         let task = tokio::spawn(async move {
             let _bulk = _bulk;
             let mut writer = Writer(OwnedTask(tokio::spawn(std::future::pending())));
-            drive(
-                7,
-                &admitted(admission),
+            let mut guard = None;
+            let r = drive(
+                session_id,
+                &adm,
                 &mut platform,
                 &out,
                 &mut incoming,
                 &mut kick_rx,
                 &mut writer,
+                &sessions,
+                &mut guard,
                 &|| {},
             )
-            .await
+            .await;
+            platform.stop().await;
+            drop(guard);
+            r
         });
         Harness {
             log,
@@ -761,5 +1049,123 @@ mod tests {
         flows.ack(airhand_proto::MAX_STREAMS, seq, 5);
         assert!(flows.get(airhand_proto::MAX_STREAMS).is_none());
         assert!(!flows.lost(airhand_proto::MAX_STREAMS, 0));
+    }
+
+    /// 同一控制端快速重连：新会话先等加密确认，确认后先登记新会话、再停旧会话并等待其 stop() 完成，
+    /// 之后才启动新会话的管线；旧会话被接替退出时返回错误、不发 Bye
+    #[tokio::test]
+    async fn same_controller_reconnect_waits_for_previous_session_to_stop() {
+        let sessions = ActiveSessions::default();
+        let (release_old_stop, old_stop_gate) = oneshot::channel();
+        let mut old = spawn_harness(
+            1,
+            [9; 32],
+            Admission::Known,
+            sessions.clone(),
+            Some(old_stop_gate),
+        );
+        old.confirm();
+        old.settle().await;
+        assert_eq!(old.log.take().len(), 2); // Start + Confirmed
+
+        let mut new = spawn_harness(2, [9; 32], Admission::Known, sessions.clone(), None);
+        new.settle().await;
+        // 确认前新会话既不启动也不踢旧会话
+        assert!(new.log.take().is_empty());
+        assert!(!old.task.is_finished());
+
+        // 控制端确认新会话：新会话先 confirmed() 接管在线状态，然后等旧会话 stop() 完才 start()
+        new.confirm();
+        new.settle().await;
+        assert_eq!(new.log.take(), [Call::Confirmed]);
+        assert!(!old.task.is_finished());
+
+        // 放行旧会话的 stop()：旧会话非主动退出（Err、无 Bye），新会话随即启动
+        release_old_stop.send(()).unwrap();
+        let old_err = (&mut old.task).await.unwrap().unwrap_err();
+        assert!(old_err.to_string().contains("replaced"), "{old_err}");
+        assert!(old.received().await.is_empty());
+
+        new.settle().await;
+        assert!(matches!(new.log.take()[..], [Call::Start(_)]));
+        drop(new.to_host);
+        assert!(new.task.await.unwrap().is_ok());
+    }
+
+    /// 重放同公钥握手但不发确认：不能踢掉正在运行的旧会话，也不启动新管线
+    #[tokio::test(start_paused = true)]
+    async fn unconfirmed_replay_cannot_replace_active_session() {
+        let sessions = ActiveSessions::default();
+        let mut old = spawn_harness(1, [7; 32], Admission::Known, sessions.clone(), None);
+        old.confirm();
+        old.settle().await;
+        old.log.take();
+
+        let replay = spawn_harness(2, [7; 32], Admission::Known, sessions.clone(), None);
+        let err = replay.task.await.unwrap().unwrap_err();
+        assert!(err.to_string().contains("confirm"), "{err}");
+        assert!(replay.log.take().is_empty());
+
+        // 旧会话仍正常运行
+        assert!(!old.task.is_finished());
+        old.send(ControllerMsg::Clipboard { text: "ok".into() })
+            .await;
+        old.settle().await;
+        assert_eq!(
+            old.log.take(),
+            [Call::Request(Request::Clipboard("ok".into()))]
+        );
+        drop(old.to_host);
+        assert!(old.task.await.unwrap().is_ok());
+    }
+
+    /// 不同公钥的控制端互不干扰，都可以走 0-RTT 直接启动
+    #[tokio::test]
+    async fn different_controllers_do_not_block_each_other() {
+        let sessions = ActiveSessions::default();
+        let mut a = spawn_harness(1, [1; 32], Admission::Known, sessions.clone(), None);
+        a.confirm();
+        a.settle().await;
+        assert_eq!(a.log.take().len(), 2);
+
+        let b = spawn_harness(2, [2; 32], Admission::Known, sessions.clone(), None);
+        b.settle().await;
+        assert!(matches!(b.log.take()[..], [Call::Start(_)]));
+        assert!(!a.task.is_finished());
+
+        drop(a.to_host);
+        drop(b.to_host);
+        assert!(a.task.await.unwrap().is_ok());
+        assert!(b.task.await.unwrap().is_ok());
+    }
+
+    /// 旧会话 stop() 异常卡住超过 REPLACE_TIMEOUT（5 秒）时，新会话超时后自动继续启动，不被永久卡死
+    #[tokio::test(start_paused = true)]
+    async fn replace_continues_after_timeout_when_old_stop_hangs() {
+        let sessions = ActiveSessions::default();
+        let (_keep_hanging, old_stop_gate) = oneshot::channel();
+        let mut old = spawn_harness(
+            1,
+            [5; 32],
+            Admission::Known,
+            sessions.clone(),
+            Some(old_stop_gate),
+        );
+        old.confirm();
+        old.settle().await;
+
+        let mut new = spawn_harness(2, [5; 32], Admission::Known, sessions.clone(), None);
+        new.confirm();
+        new.settle().await;
+        assert_eq!(new.log.take(), [Call::Confirmed]);
+
+        // 推进超过 REPLACE_TIMEOUT：新会话不再干等，直接启动
+        tokio::time::advance(REPLACE_TIMEOUT + Duration::from_millis(10)).await;
+        new.settle().await;
+        assert!(matches!(new.log.take()[..], [Call::Start(_)]));
+
+        drop(new.to_host);
+        assert!(new.task.await.unwrap().is_ok());
+        old.task.abort();
     }
 }

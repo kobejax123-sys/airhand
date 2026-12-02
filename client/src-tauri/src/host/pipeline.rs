@@ -362,14 +362,31 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             .is_some_and(|e| e.compatible(&frame, &settings))
         {
             drop_encoder(&mut enc);
+            let allow_hw = hw_failures < 3;
+            let allow_gpu = gpu_failures < 2;
             match Encoder::new(
                 &frame,
                 &settings,
                 ctrl.flow.bitrate_kbps(),
-                hw_failures < 3,
-                gpu_failures < 2,
+                allow_hw,
+                allow_gpu,
             ) {
                 Ok(e) => {
+                    if e.hw_fallback() {
+                        hw_failures += 1;
+                        if hw_failures == 3 {
+                            warn!(
+                                "disabling hardware encoding for this pipeline after repeated fallbacks"
+                            );
+                        }
+                    } else if e.gpu_fallback() {
+                        gpu_failures += 1;
+                        if gpu_failures == 2 {
+                            warn!(
+                                "disabling GPU zero-copy for this pipeline after repeated fallbacks"
+                            );
+                        }
+                    }
                     let mut info = e.info().clone();
                     info.stream = stream;
                     if !send(&HostMsg::Encoder(info)) {

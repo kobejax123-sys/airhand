@@ -9,7 +9,7 @@
 //!   * **内存**：BGRA 直接转换进 MF 缓冲区（NV12），编码器自己再传到显卡上。
 
 use std::mem::ManuallyDrop;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use airhand_proto::session::{Codec, EncoderInfo};
@@ -377,6 +377,9 @@ impl GpuInput {
             );
             ManuallyDrop::drop(&mut stream.pInputSurface);
             r.context("VideoProcessorBlt")?;
+            // 立即提交转换命令到显卡：冒烟测试、重建编码器或静止画面补帧时采集线程不会 Flush，
+            // 不提交的话异步硬件编码器可能干等纹理就绪直到超时
+            g.d3d().context().Flush();
         }
         Ok(tex.clone())
     }
@@ -417,6 +420,10 @@ fn nv12_texture(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D
 /// 长期参考帧要几个槽位（见 `airhand_link::refs`）：一个是控制端确认收到了的，另一个轮流标最近的帧
 const LTR_SLOTS: u8 = 2;
 
+/// 串行化硬件 MFT 的创建与销毁：避免快速重连、多屏或分辨率变化时多条管线并发初始化/关闭 NVENC 驱动实例。
+/// 只保护创建和销毁，不锁正常每帧编码。
+static MF_LIFECYCLE: Mutex<()> = Mutex::new(());
+
 pub struct MfEncoder {
     activate: IMFActivate,
     transform: IMFTransform,
@@ -438,6 +445,9 @@ pub struct MfEncoder {
     ltr_slots: u8,
     /// 下一帧的长期参考帧控制
     next_ltr: LtrControl,
+    /// 创建期间（已持有 `MF_LIFECYCLE`）若失败 Drop 时不再重入拿锁，避免冒烟测试失败自死锁；
+    /// 成功返回给调用方前才设为 `true`
+    lock_on_drop: bool,
 }
 
 impl MfEncoder {
@@ -451,6 +461,7 @@ impl MfEncoder {
         gpu: Option<&GpuFrame>,
     ) -> Result<Self> {
         ensure_init()?;
+        let _lifecycle = MF_LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(g) = gpu {
             match Self::open_any(codec, w, h, fps, kbps, Some(g)) {
                 Ok(e) => return Ok(e),
@@ -655,6 +666,7 @@ impl MfEncoder {
                 gpu,
                 ltr_slots,
                 next_ltr: LtrControl::default(),
+                lock_on_drop: false,
             };
             // 冒烟测试：编码一帧（GPU 零拷贝时就用第一帧画面，整条路都走一遍），确保这个编码器在当前参数下真的能工作
             let gpu_first = first.filter(|_| enc.gpu.is_some());
@@ -709,6 +721,7 @@ impl MfEncoder {
                     enc.ltr_slots = 0;
                 }
             }
+            enc.lock_on_drop = true;
             Ok(enc)
         }
     }
@@ -1016,6 +1029,9 @@ impl VideoEncoder for MfEncoder {
 
 impl Drop for MfEncoder {
     fn drop(&mut self) {
+        let _lifecycle = self
+            .lock_on_drop
+            .then(|| MF_LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner()));
         unsafe {
             let _ = self
                 .transform

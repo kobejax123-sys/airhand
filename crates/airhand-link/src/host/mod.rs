@@ -55,7 +55,8 @@ pub use cursor::CursorCache;
 pub use pairing::{Paired, Pairing, PairingState, PairingStore};
 pub use queue::{Encoded, Outbox, SendError};
 pub use session::{
-    Acks, Flows, MicSink, PEER_TIMEOUT, Platform, Request, Senders, Start, resolve_view, serve,
+    Acks, ActiveSessions, Flows, MicSink, PEER_TIMEOUT, Platform, REPLACE_TIMEOUT, Request,
+    Senders, Start, resolve_view, serve,
 };
 pub use streams::{Admitted, ControllerReceiver, HostStreams, Writer};
 
@@ -113,6 +114,8 @@ pub struct Incoming {
     pub direct: Option<HostLink>,
     /// 一次粘贴经中转最多传多少（剪贴板里的文件，服务器在版本握手里说的，见 `airhand_proto::files`）：`None` 不限
     pub file_limit: Option<u64>,
+    /// 本次服务器连接上按控制端公钥登记的活跃会话（同一控制端快速重连时用于接替旧会话）
+    pub sessions: ActiveSessions,
 }
 
 /// 被控端服务：一直连着服务器，直到 future 被丢掉（丢掉时依次释放会话、QUIC 连接）。
@@ -235,6 +238,7 @@ where
         .ok();
 
     let mut sessions: JoinSet<u64> = JoinSet::new();
+    let active_sessions = ActiveSessions::default();
     // 每次发送都会让所有会话向控制端发送 Bye（带上这个原因）并结束
     let (kick_tx, _) = watch::channel(ByeReason::Kicked);
     // 换钥过程中再次踢人：先保存当前回答，再轮换一次，覆盖两次操作之间发出的凭证。
@@ -257,6 +261,7 @@ where
                             observed,
                         }),
                         file_limit: sig.file_limit,
+                        sessions: active_sessions.clone(),
                     });
                     sessions.spawn(async move {
                         run.await;
