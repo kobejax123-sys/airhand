@@ -100,8 +100,8 @@ pub use link::{Established, establish};
 pub use receiver::{FromHost, HostReceiver};
 pub use session::{NoticeView, SessionEvent, SessionUi, UiClosed};
 
-/// 桌面版检查本机剪贴板变化的间隔
-pub const CLIPBOARD_POLL: Duration = Duration::from_millis(300);
+/// 桌面版检查本机剪贴板变化的间隔（读剪贴板序号不锁剪贴板，50ms 可兼顾低延迟与极低开销）
+pub const CLIPBOARD_POLL: Duration = Duration::from_millis(50);
 
 /// 大块通道（剪贴板）最多排着这么多条：网络慢的时候再复制，丢掉的是这一次（之前排着的发完了就轮到下一次）
 const BULK_QUEUE: usize = 4;
@@ -144,8 +144,12 @@ pub enum Clip {
 
 /// 本机剪贴板的双向同步（桌面版；实现见客户端的 `clipboard.rs`）。
 pub trait ClipboardSync: Send + 'static {
-    /// 每隔 [`CLIPBOARD_POLL`] 调用一次，只取已完成的读取结果；不得执行或等待系统剪贴板 IO。
+    /// 每隔 [`CLIPBOARD_POLL`] 或收到 [`ClipboardSync::changes`] 通知时调用，只取已完成的读取结果；不得执行或等待系统剪贴板 IO。
     fn poll(&mut self) -> Option<Clip>;
+    /// 后台读取完成通知：收到变化后可立刻再次 `poll` 取走结果，不必等下一个轮询周期
+    fn changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
     /// 写入被控端复制的文本
     fn apply(&self, text: String);
     /// 被控端复制了文件：放进本机剪贴板，本机有程序粘贴时才去取（见 [`crate::files`]）。放好了（放不了也要）调用

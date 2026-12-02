@@ -88,31 +88,19 @@ fn hash_clip(c: &Clip) -> u64 {
     }
 }
 
-/// 剪贴板里复制的文件（没有时为 `None`）。Windows 服务里的被控端请托盘以登录的用户的身份读（见模块说明）；
-/// 没有托盘时自己读（多半读不到，反正也公告不了：本机的文件也要托盘读）
-fn get_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
-    #[cfg(windows)]
-    if crate::winsvc::is_agent()
-        && let Some(files) = crate::winsvc::clip::copied_files()
-    {
-        return files;
-    }
-    local_files()
-}
-
 /// 托盘替服务里的被控端读：本机剪贴板里复制的文件，自己放进去的对方的文件不算（见模块说明）
 #[cfg(windows)]
 pub fn copied_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
     if crate::clipfiles::is_ours() {
         return Ok(None);
     }
-    local_files()
+    with_clipboard(local_files_from)
 }
 
-/// 本进程读剪贴板里复制的文件
-fn local_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
-    match with_clipboard(|c| c.get().file_list()) {
-        // 自己放进去的对方的文件（Linux：本程序挂的文件系统里的）不算本机复制的
+/// 从已打开的剪贴板里读复制的文件（没有或不是本机文件时返回 `None`）
+fn local_files_from(c: &mut arboard::Clipboard) -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
+    match c.get().file_list() {
+        // 自己放进去的对方的文件（Linux：本程序挂的文件系统里的；Windows：按需落地目录）不算本机复制的
         Ok(files)
             if !files.is_empty() && !files.iter().all(|f| crate::clipfiles::is_our_path(f)) =>
         {
@@ -131,22 +119,47 @@ fn read_clip() -> Result<Option<Clip>, arboard::Error> {
         return Ok(None);
     }
     for attempt in 0..3 {
-        let read = get_files().and_then(|files| match files {
-            Some(files) => Ok(Some(Clip::Files(files))),
-            None => match get_text() {
-                Ok(t) => Ok(Some(Clip::Text(t))),
-                Err(arboard::Error::ContentNotAvailable) => Ok(None),
-                Err(e) => Err(e),
-            },
-        });
+        let read = {
+            #[cfg(windows)]
+            if crate::winsvc::is_agent()
+                && let Some(files) = crate::winsvc::clip::copied_files()
+            {
+                files.and_then(|files| match files {
+                    Some(files) => Ok(Some(Clip::Files(files))),
+                    None => match get_text() {
+                        Ok(t) => Ok(Some(Clip::Text(t))),
+                        Err(arboard::Error::ContentNotAvailable) => Ok(None),
+                        Err(e) => Err(e),
+                    },
+                })
+            } else {
+                local_clip()
+            }
+            #[cfg(not(windows))]
+            local_clip()
+        };
         match read {
             Ok(c) => return Ok(c),
             Err(e) if attempt == 2 => return Err(e),
             // 其它程序正占用剪贴板，稍后重试；失败不能被缓存成这个序号没有内容。
-            Err(_) => std::thread::sleep(Duration::from_millis(40)),
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
         }
     }
     unreachable!()
+}
+
+/// 在单次剪贴板打开中优先读文件清单、无文件时接着读文本，避免重复打开剪贴板增加占用竞争
+fn local_clip() -> Result<Option<Clip>, arboard::Error> {
+    with_clipboard(|c| {
+        if let Some(files) = local_files_from(c)? {
+            return Ok(Some(Clip::Files(files)));
+        }
+        match c.get_text() {
+            Ok(t) => Ok(Some(Clip::Text(t))),
+            Err(arboard::Error::ContentNotAvailable) => Ok(None),
+            Err(e) => Err(e),
+        }
+    })
 }
 
 fn write_text(t: &str) -> bool {
@@ -233,8 +246,19 @@ const FAILURES_TO_WARN: u32 = 10;
 /// poll 只取已经完成的结果，慢的系统调用不能暂停会话或堆积阻塞任务。
 /// 读的是剪贴板里现在的内容时一直等它（慢也不丢）；剪贴板换了内容、在等的读取 [`READ_TIMEOUT`] 还没返回，
 /// 就不再等它，读新的（不然新内容要等旧的读完才同步得出去）。卡着没返回的读取最多留 [`MAX_READS`] 个。
-#[derive(Default)]
-struct ClipboardReader(Mutex<Reads>);
+struct ClipboardReader {
+    reads: Mutex<Reads>,
+    changed: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for ClipboardReader {
+    fn default() -> Self {
+        Self {
+            reads: Mutex::default(),
+            changed: tokio::sync::watch::Sender::new(0),
+        }
+    }
+}
 
 type ReadResult = Result<Option<Arc<Clip>>, arboard::Error>;
 
@@ -284,7 +308,7 @@ impl ClipboardReader {
     ) -> Option<Option<Arc<Clip>>> {
         use tokio::sync::oneshot::error::TryRecvError;
 
-        let mut guard = self.0.lock().unwrap();
+        let mut guard = self.reads.lock().unwrap();
         let state = &mut *guard;
         if let Some(p) = &mut state.pending {
             match p.rx.try_recv() {
@@ -356,6 +380,7 @@ impl ClipboardReader {
                 slow: false,
             });
             let running = Running::start(&state.running);
+            let changed = self.changed.clone();
             tokio::task::spawn_blocking(move || {
                 let started = Instant::now();
                 let clip = read().map(|clip| {
@@ -371,6 +396,7 @@ impl ClipboardReader {
                     info!(?took, "a slow clipboard read returned");
                 }
                 let _ = tx.send(clip);
+                changed.send_modify(|n| *n = n.wrapping_add(1));
             });
         }
         None
@@ -431,6 +457,10 @@ impl ClipSync {
         crate::clipfiles::apply(offer);
     }
 
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        reader().changed.subscribe()
+    }
+
     /// 串行写入对端的最新文本。只有写入成功才更新同步哈希；写入期间 poll 不回传中间状态。
     pub fn apply(&self, text: String) {
         if text.len() > MAX_CLIPBOARD_TEXT {
@@ -455,6 +485,10 @@ impl ClipSync {
 impl airhand_link::controller::ClipboardSync for ClipSync {
     fn poll(&mut self) -> Option<Clip> {
         ClipSync::poll(self)
+    }
+
+    fn changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(ClipSync::changes(self))
     }
 
     fn apply(&self, text: String) {
@@ -567,7 +601,7 @@ mod tests {
                     .poll(1, start + t, || panic!("keep waiting for the same content"))
                     .is_none()
             );
-            assert!(reader.0.lock().unwrap().pending.is_some());
+            assert!(reader.reads.lock().unwrap().pending.is_some());
         }
         release.send(()).unwrap();
         let got = poll_until(&reader, 1, start + READ_TIMEOUT * 10, "read again").await;
@@ -594,7 +628,7 @@ mod tests {
                 .poll(2, start + READ_TIMEOUT / 2, || panic!("still waiting"))
                 .is_none()
         );
-        assert_eq!(reader.0.lock().unwrap().pending.as_ref().unwrap().seq, 1);
+        assert_eq!(reader.reads.lock().unwrap().pending.as_ref().unwrap().seq, 1);
         // 等够了：读新的（卡住的那个还没返回）
         let got = poll_until(&reader, 2, start + READ_TIMEOUT, "new").await;
         assert_eq!(got.as_deref(), Some(&Clip::Text("new".into())));
@@ -618,14 +652,14 @@ mod tests {
                     })
                     .is_none()
             );
-            assert_eq!(reader.0.lock().unwrap().pending.as_ref().unwrap().seq, seq);
+            assert_eq!(reader.reads.lock().unwrap().pending.as_ref().unwrap().seq, seq);
         }
         let seq = MAX_READS as u32;
         let late = start + READ_TIMEOUT * seq;
         assert!(reader.poll(seq, late, || panic!("too many")).is_none());
-        assert!(reader.0.lock().unwrap().pending.is_none());
+        assert!(reader.reads.lock().unwrap().pending.is_none());
         assert!(reader.poll(seq, late, || panic!("too many")).is_none());
-        assert!(reader.0.lock().unwrap().pending.is_none());
+        assert!(reader.reads.lock().unwrap().pending.is_none());
         // 一个卡住的返回了
         releases.pop().unwrap().send(()).unwrap();
         let got = poll_until(&reader, seq, late, "new").await;
@@ -666,6 +700,25 @@ mod tests {
         assert!(writer.push("cancelled".into(), &synced));
         drop(synced);
         writer.drain(|_| panic!("a closed session must not write queued text"));
+    }
+
+    #[tokio::test]
+    async fn completed_read_notifies_waiters_immediately() {
+        let reader = ClipboardReader::default();
+        let mut rx = reader.changed.subscribe();
+        assert!(
+            reader
+                .poll(1, Instant::now(), || Ok(Some(Clip::Text("fast".into()))))
+                .is_none()
+        );
+        tokio::time::timeout(Duration::from_secs(2), rx.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        let got = reader
+            .poll(1, Instant::now(), || panic!("must reuse completed read"))
+            .unwrap();
+        assert_eq!(got.as_deref(), Some(&Clip::Text("fast".into())));
     }
 }
 

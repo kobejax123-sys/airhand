@@ -223,6 +223,7 @@ struct Desktop {
     sound: Option<AudioSubscription>,
     clip: ClipSync,
     clip_tick: Interval,
+    clip_changes: watch::Receiver<u64>,
     /// 剪贴板里的文件（见 `airhand_link::files`）。
     files: Option<airhand_link::files::Files>,
     permission_tick: Interval,
@@ -310,6 +311,8 @@ enum Tick {
 impl Desktop {
     fn new(session_id: u64, senders: Senders, presence: ending::Slot) -> Self {
         let screens = virtual_display::join(session_id);
+        let clip = ClipSync::new();
+        let clip_changes = clip.changes();
         Self {
             session_id,
             identity: None,
@@ -324,8 +327,9 @@ impl Desktop {
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
             injector: InjectorThread::new(),
             sound: None,
-            clip: ClipSync::new(),
+            clip,
             clip_tick: ticker(clipboard::POLL),
+            clip_changes,
             files: senders.files,
             permission_tick: ticker(PERMISSION_CHECK),
             display_tick: ticker(DISPLAY_CHECK),
@@ -695,6 +699,7 @@ impl Platform for Desktop {
     async fn next_event(&mut self) -> Tick {
         tokio::select! {
             _ = self.clip_tick.tick() => Tick::Clipboard,
+            Ok(()) = self.clip_changes.changed() => Tick::Clipboard,
             // 声音采集打不开 / 恢复了（只在控制端开着声音时）
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
             _ = self.permission_tick.tick() => Tick::Permissions,

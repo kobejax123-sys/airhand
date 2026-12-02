@@ -152,11 +152,13 @@ pub fn withdraw_key(key: u64) {
     let _ = key;
 }
 
-/// 剪贴板里的这个路径是不是自己放的（Linux：在本程序挂的文件系统里）：不当成本机复制的文件
+/// 剪贴板里的这个路径是不是自己放的（Linux 挂载路径或 Windows 临时落地路径）：不当成本机复制的文件
 pub fn is_our_path(p: &std::path::Path) -> bool {
     #[cfg(target_os = "linux")]
     return linux::is_our_path(p);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    return windows::is_our_path(p);
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = p;
         false

@@ -520,7 +520,8 @@ async fn serve(
     ));
     match open_lane(&conn, s.session_id, SessionLane::Control).await {
         Ok(send) => {
-            tasks.spawn(s.paths.attach(conn.clone(), send));
+            let bulk = open_lane(&conn, s.session_id, SessionLane::Bulk).await.ok();
+            tasks.spawn(s.paths.attach(conn.clone(), send, bulk));
         }
         Err(e) => {
             warn!(

@@ -150,7 +150,7 @@ pub(crate) async fn run(s: Session) {
                 continue;
             }
         };
-        // 被控端用的是这边开了控制通道的那一条：开不了就用不上
+        // 被控端用的是这边开了控制通道的那一条：开不了就用不上；大块通道打开失败时仅控制与媒体走直连
         let send = match open_lane(&conn, session_id, SessionLane::Control).await {
             Ok(s) => s,
             Err(e) => {
@@ -159,10 +159,11 @@ pub(crate) async fn run(s: Session) {
                 continue;
             }
         };
+        let bulk = open_lane(&conn, session_id, SessionLane::Bulk).await.ok();
         info!(session_id, peer = %conn.remote_address(), "direct path established");
         let mut tasks = JoinSet::new();
         tasks.spawn(accept_direct(conn.clone(), session_id, feed.clone(), None));
-        tasks.spawn(paths.attach(conn.clone(), send));
+        tasks.spawn(paths.attach(conn.clone(), send, bulk));
         tokio::select! {
             e = conn.closed() => info!(session_id, "direct path closed: {e}"),
             o = offers.recv() => next = o,

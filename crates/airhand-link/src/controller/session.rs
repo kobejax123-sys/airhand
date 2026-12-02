@@ -20,7 +20,7 @@ use airhand_proto::session::{
     ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer, DisplayInfo, HostMsg,
     MicState, Notice, Platform, PrivacyState, REPORT_EVERY, SystemAction, VideoReport,
 };
-use airhand_proto::{MAX_STREAMS, datagram};
+use airhand_proto::{MAX_STREAMS, SessionLane, datagram};
 use anyhow::Result;
 use bytes::Bytes;
 use quinn::SendStream;
@@ -748,14 +748,16 @@ pub(super) async fn run(
     // 控制通道：每一帧写进中转（完整的一份），直连通着的话也从直连发一份（见 crate::direct）。
     // 队列失败了（排满了不能丢的命令）写任务就结束
     let overflow = tx.clone();
+    let ctl_paths = paths.clone();
     let writer = async move {
-        write_lane(send, rx, sealer, Some(paths)).await?;
+        write_lane(send, rx, sealer, Some((ctl_paths, SessionLane::Control))).await?;
         anyhow::ensure!(!overflow.failed(), "controller command queue overflow");
         anyhow::Ok(())
     };
-    // 大块通道（剪贴板）：和画面一样的优先级，慢了不挡控制消息
+    // 大块通道（剪贴板）：和画面一样的优先级，慢了不挡控制消息；直连通着时也从直连发一份
+    let bulk_paths = paths;
     let bulk_writer = async move {
-        write_lane(bulk_send, bulk_rx, bulk_sealer, None).await?;
+        write_lane(bulk_send, bulk_rx, bulk_sealer, Some((bulk_paths, SessionLane::Bulk))).await?;
         // 只有会话结束时才会关闭（发送端在会话手里）
         std::future::pending::<()>().await;
         anyhow::Ok(())
@@ -1069,10 +1071,14 @@ pub(super) async fn run(
             // 网页版：浏览器自己读剪贴板
             return std::future::pending().await;
         };
+        let mut clip_changes = clip.lock().unwrap().changes();
         let mut tick = tokio::time::interval(CLIPBOARD_POLL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tick.tick().await;
+            tokio::select! {
+                _ = tick.tick() => {}
+                () = clip_changed(&mut clip_changes) => {}
+            }
             // poll 只取后台读任务已完成的结果，锁内不执行或等待剪贴板 IO。
             let got = clip.lock().unwrap().poll();
             // 关闭同步时也要消费变化，否则重新打开时会把旧内容发过去
@@ -1158,6 +1164,16 @@ pub(super) async fn run(
 /// 控制台已经关了（窗口关闭 / 浏览器断开），会话也就没必要继续了
 fn ui_closed() -> anyhow::Error {
     anyhow::anyhow!("the console was closed")
+}
+
+async fn clip_changed(rx: &mut Option<tokio::sync::watch::Receiver<u64>>) {
+    let Some(r) = rx else {
+        return std::future::pending().await;
+    };
+    if r.changed().await.is_err() {
+        *rx = None;
+        return std::future::pending().await;
+    }
 }
 
 /// 每一路画面是哪个显示器；被控端没说（版本旧）时只有第 0 路，就是 `current`

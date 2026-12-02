@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
 const PREFIX: &str = "airhand-webview-";
+#[cfg(windows)]
+pub const CLIP_PREFIX: &str = "airhand-clip-";
 #[cfg(target_os = "linux")]
 const PROCESS_PREFIX: &str = "airhand-run-";
 
@@ -74,6 +76,8 @@ fn runtime_dir() -> PathBuf {
 pub fn sweep_stale() {
     #[allow(unused_mut)]
     let mut places = vec![(std::env::temp_dir(), PREFIX)];
+    #[cfg(windows)]
+    places.push((std::env::temp_dir(), CLIP_PREFIX));
     #[cfg(target_os = "linux")]
     places.push((runtime_dir(), PROCESS_PREFIX));
     for (dir, prefix) in places {
