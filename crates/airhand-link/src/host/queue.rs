@@ -44,7 +44,8 @@ const LIMITS: [Limit; 2] = [
 /// 控制通道上只留最新值的槽位（写任务按这个先后发）
 const DISPLAYS: usize = 0;
 const CURSOR: usize = 1;
-const SLOTS: usize = 2;
+const MEDIA_PATH: usize = 2;
+const SLOTS: usize = 3;
 
 /// 一条消息在队列里怎么放
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +68,7 @@ impl Place {
             HostMsg::Displays { .. } => Place::Latest(DISPLAYS),
             HostMsg::Hello(_) => queued(Some(DISPLAYS)),
             HostMsg::Cursor { .. } => Place::Latest(CURSOR),
+            HostMsg::MediaPath { .. } => Place::Latest(MEDIA_PATH),
             HostMsg::Notice(_)
             | HostMsg::Encoder(_)
             | HostMsg::CursorImage { .. }
@@ -360,6 +362,13 @@ mod tests {
                 SessionLane::Control,
             ),
             (cursor(true, 1), SessionLane::Control),
+            (
+                HostMsg::MediaPath {
+                    direct: true,
+                    rtt_ms: Some(3.5),
+                },
+                SessionLane::Control,
+            ),
             (image(1), SessionLane::Bulk),
             (clipboard(3), SessionLane::Bulk),
         ] {
@@ -382,12 +391,22 @@ mod tests {
         let (tx, mut control, _bulk) = channel();
         tx.send(&notice()).unwrap();
         tx.send(&cursor(true, 1)).unwrap();
+        tx.send(&HostMsg::MediaPath {
+            direct: true,
+            rtt_ms: Some(10.0),
+        })
+        .unwrap();
         tx.send(&displays("old")).unwrap();
         tx.send(&HostMsg::Bye(ByeReason::Kicked)).unwrap();
         tx.send(&cursor(false, 2)).unwrap();
+        tx.send(&HostMsg::MediaPath {
+            direct: false,
+            rtt_ms: Some(85.0),
+        })
+        .unwrap();
         tx.send(&displays("new")).unwrap();
         let out = drain(&mut control);
-        assert_eq!(out.len(), 4, "{out:?}");
+        assert_eq!(out.len(), 5, "{out:?}");
         assert_eq!(shown(&out[0]), "new");
         assert!(matches!(
             out[1],
@@ -396,8 +415,15 @@ mod tests {
                 ..
             }
         ));
-        assert!(matches!(out[2], HostMsg::Notice(_)));
-        assert!(matches!(out[3], HostMsg::Bye(ByeReason::Kicked)));
+        assert!(matches!(
+            out[2],
+            HostMsg::MediaPath {
+                direct: false,
+                rtt_ms: Some(r)
+            } if (r - 85.0).abs() < 1e-6
+        ));
+        assert!(matches!(out[3], HostMsg::Notice(_)));
+        assert!(matches!(out[4], HostMsg::Bye(ByeReason::Kicked)));
         // 槽位不占队列的位置：排满了它们照样放得进去
         for _ in 0..CONTROL_MESSAGES {
             tx.send(&notice()).unwrap();

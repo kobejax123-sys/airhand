@@ -67,6 +67,8 @@ struct Direct {
     conn: Connection,
     /// 本端在直连上开的控制通道（的写任务）；写任务不在了就是 `None`，直连上不再发控制帧
     control: Option<mpsc::Sender<Bytes>>,
+    /// 接上这条直连时的本机单调微秒时钟
+    attached_us: u64,
 }
 
 impl Paths {
@@ -89,6 +91,17 @@ impl Paths {
         st.direct.as_ref().map(|d| d.conn.clone())
     }
 
+    /// 接上当前直连时的时间戳（微秒）；没有直连时为 `None`
+    pub(crate) fn direct_attached_us(&self) -> Option<u64> {
+        self.0
+            .state
+            .lock()
+            .unwrap()
+            .direct
+            .as_ref()
+            .map(|d| d.attached_us)
+    }
+
     /// 画面、声音现在走的直连；`None`：走中转
     pub fn media(&self) -> Option<Connection> {
         let st = self.0.state.lock().unwrap();
@@ -108,6 +121,7 @@ impl Paths {
             direct: Some(Direct {
                 conn,
                 control: Some(tx),
+                attached_us: crate::clock::now_us(),
             }),
             media_direct: false,
         };

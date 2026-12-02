@@ -361,6 +361,40 @@ impl From<Notice> for NoticeView {
     }
 }
 
+#[derive(Default)]
+struct StatsUpdate {
+    emit: Option<SessionEvent>,
+    ping_now: bool,
+    active_rtt: Option<f32>,
+    relay_rtt_ms: Option<f32>,
+}
+
+fn finish_stats_update(
+    upd: StatsUpdate,
+    direct_rtt_ms: &AtomicU32,
+    recv: &mut HostReceiver,
+    out: &Arc<dyn SessionUi>,
+    acker: &Feedback,
+) -> Result<()> {
+    if let Some(relay_rtt) = upd.relay_rtt_ms {
+        // 仅用中转测量值更新打洞错峰延迟，避免切直连后污染中转 RTT 估计
+        direct_rtt_ms.store(
+            relay_rtt.clamp(0.0, u32::MAX as f32) as u32,
+            Ordering::Relaxed,
+        );
+    }
+    if let Some(rtt) = upd.active_rtt {
+        recv.set_rtt(rtt as f64);
+    }
+    if let Some(event) = upd.emit {
+        out.event(event).map_err(|_| ui_closed())?;
+    }
+    if upd.ping_now {
+        acker.ping();
+    }
+    Ok(())
+}
+
 struct Stats {
     /// 这一秒每一路收到的帧
     frames: [u32; MAX_STREAMS as usize],
@@ -369,7 +403,13 @@ struct Stats {
     /// 第 0 路画面的大小
     w: u16,
     h: u16,
-    rtt: Option<f32>,
+    /// 最近一次完整 1 秒窗口算出来的帧率与码率，供换路即时补推 Stats 时复用
+    last_fps: f32,
+    last_kbps: f32,
+    /// 中转往返时延（毫秒，平滑过；画面走中转时显示它，也提供给直连错峰等待）
+    relay_rtt: Option<f32>,
+    /// 直连往返时延（毫秒，平滑过；画面走直连时显示它，切回中转后清空）
+    direct_rtt: Option<f32>,
     /// 上一个 Pong 量到的往返时延（没平滑过），算抖动用
     last_rtt_sample: Option<f32>,
     /// 往返时延的抖动：前后两个 Pong 量到的差多少，平滑过
@@ -382,8 +422,12 @@ struct Stats {
     /// 受丢包影响的帧占百分之几（[`stall_share`]）
     stall_pct: f32,
     last_msg: Instant,
-    /// 最近一帧画面是从直连来的
+    /// 最近观察到画面是从直连来的
     direct: bool,
+    /// 已收到被控端显式通知的画面路径；之后忽略在途旧视频帧携带的 `direct`，防止切路回退
+    explicit_path: bool,
+    /// 换路时目标路径还没有可用 RTT，收到下一条对应路径的 Pong 后立刻补推一次 Stats
+    emit_on_next_pong: bool,
 }
 
 impl Default for Stats {
@@ -394,7 +438,10 @@ impl Default for Stats {
             total: 0,
             w: 0,
             h: 0,
-            rtt: None,
+            last_fps: 0.0,
+            last_kbps: 0.0,
+            relay_rtt: None,
+            direct_rtt: None,
             last_rtt_sample: None,
             jitter: None,
             reported: 0,
@@ -403,7 +450,151 @@ impl Default for Stats {
             stall_pct: 0.0,
             last_msg: Instant::now(),
             direct: false,
+            explicit_path: false,
+            emit_on_next_pong: false,
         }
+    }
+}
+
+impl Stats {
+    fn display_rtt(&self) -> Option<f32> {
+        if self.direct {
+            self.direct_rtt
+        } else {
+            self.relay_rtt
+        }
+    }
+
+    fn snapshot(&self, fps: f32, kbps: f32) -> SessionEvent {
+        SessionEvent::Stats {
+            fps,
+            kbps,
+            rtt_ms: self.display_rtt(),
+            jitter_ms: self.jitter,
+            stall_pct: self.stall_pct,
+            width: self.w,
+            height: self.h,
+            frames: self.total,
+            direct: self.direct,
+        }
+    }
+
+    fn apply_path(&mut self, direct: bool, rtt_ms: Option<f32>, explicit: bool) -> StatsUpdate {
+        if explicit {
+            self.explicit_path = true;
+        } else if self.explicit_path {
+            return StatsUpdate::default();
+        }
+        let seeded_rtt = rtt_ms.filter(|r| r.is_finite() && *r >= 0.0);
+        if self.direct != direct {
+            self.direct = direct;
+            self.last_rtt_sample = None;
+            self.jitter = None;
+            let mut relay_rtt_ms = None;
+            if direct {
+                if self.direct_rtt.is_none() {
+                    self.direct_rtt = seeded_rtt;
+                }
+            } else {
+                self.direct_rtt = None;
+                if let Some(r) = seeded_rtt {
+                    self.relay_rtt = Some(r);
+                    relay_rtt_ms = Some(r);
+                }
+            }
+            let active_rtt = self.display_rtt();
+            self.emit_on_next_pong = active_rtt.is_none();
+            return StatsUpdate {
+                emit: active_rtt.map(|_| self.snapshot(self.last_fps, self.last_kbps)),
+                ping_now: true,
+                active_rtt,
+                relay_rtt_ms,
+            };
+        }
+        // 视频帧比控制通道先一步触发换路且当时直连尚无 RTT，收到 MediaPath 自带的 RTT 后立即补推
+        if direct
+            && self.direct_rtt.is_none()
+            && let Some(r) = seeded_rtt
+        {
+            self.direct_rtt = Some(r);
+            let emit = std::mem::take(&mut self.emit_on_next_pong)
+                .then(|| self.snapshot(self.last_fps, self.last_kbps));
+            return StatsUpdate {
+                emit,
+                ping_now: false,
+                active_rtt: Some(r),
+                relay_rtt_ms: None,
+            };
+        }
+        StatsUpdate::default()
+    }
+
+    fn update_jitter(&mut self, sample: f32) {
+        if let Some(prev) = self.last_rtt_sample {
+            let diff = (sample - prev).abs();
+            self.jitter = Some(match self.jitter {
+                Some(j) => j * 0.75 + diff * 0.25,
+                None => diff,
+            });
+        }
+        self.last_rtt_sample = Some(sample);
+    }
+
+    fn record_pong(
+        &mut self,
+        t: u64,
+        via_direct: bool,
+        sample: f32,
+        direct_attached_us: Option<u64>,
+    ) -> StatsUpdate {
+        if via_direct {
+            // 直连建立前从旧路发出的 Ping 即便由直连回流也属于跨路混合往返，不污染任一路延迟
+            if !direct_attached_us.is_some_and(|attached| t >= attached) {
+                return StatsUpdate::default();
+            }
+            let rtt = smooth_rtt(self.direct_rtt, sample);
+            self.direct_rtt = Some(rtt);
+            if self.direct {
+                self.update_jitter(sample);
+                let emit = std::mem::take(&mut self.emit_on_next_pong)
+                    .then(|| self.snapshot(self.last_fps, self.last_kbps));
+                return StatsUpdate {
+                    emit,
+                    ping_now: false,
+                    active_rtt: Some(rtt),
+                    relay_rtt_ms: None,
+                };
+            }
+            // 直连探测期（画面尚在中转）先预热 direct_rtt，不拉低界面显示的中转延迟
+            return StatsUpdate::default();
+        }
+        let rtt = smooth_rtt(self.relay_rtt, sample);
+        self.relay_rtt = Some(rtt);
+        let relay_rtt_ms = Some(sample.max(rtt));
+        if !self.direct {
+            self.update_jitter(sample);
+            let emit = std::mem::take(&mut self.emit_on_next_pong)
+                .then(|| self.snapshot(self.last_fps, self.last_kbps));
+            return StatsUpdate {
+                emit,
+                ping_now: false,
+                active_rtt: Some(rtt),
+                relay_rtt_ms,
+            };
+        }
+        StatsUpdate {
+            emit: None,
+            ping_now: false,
+            active_rtt: None,
+            relay_rtt_ms,
+        }
+    }
+}
+
+fn smooth_rtt(previous: Option<f32>, sample: f32) -> f32 {
+    match previous {
+        Some(rtt) => rtt * 0.7 + sample * 0.3,
+        None => sample,
     }
 }
 
@@ -546,6 +737,7 @@ pub(super) async fn run(
     let files_in = files.clone();
     let files_out = files.clone();
     let mic_paths = paths.clone();
+    let reader_paths = paths.clone();
     // 画面最近是从直连来的：麦克风的声音也走直连（被控端按两条路的时延选的，见 crate::direct）
     let video_direct = Arc::new(AtomicBool::new(false));
     info!(sid, "session started");
@@ -602,7 +794,7 @@ pub(super) async fn run(
                         "a video packet of stream {} came on stream {stream}",
                         h.stream
                     );
-                    {
+                    let (path_upd, current_direct) = {
                         let mut s = st.lock().unwrap();
                         s.last_msg = Instant::now();
                         s.frames[stream as usize] += 1;
@@ -612,10 +804,12 @@ pub(super) async fn run(
                             s.w = h.width;
                             s.h = h.height;
                         }
-                        s.direct = direct;
-                    }
-                    on_direct.store(direct, Ordering::Relaxed);
+                        let upd = s.apply_path(direct, None, false);
+                        (upd, s.direct)
+                    };
+                    on_direct.store(current_direct, Ordering::Relaxed);
                     arrivals.lock().unwrap()[stream as usize].record(h.seq, arrived);
+                    finish_stats_update(path_upd, &direct_rtt_ms, &mut recv, &out, &acker)?;
                     out.packet(p).map_err(|_| ui_closed())?;
                     continue;
                 }
@@ -648,29 +842,18 @@ pub(super) async fn run(
                     out.packet(p).map_err(|_| ui_closed())?;
                     continue;
                 }
-                FromHost::Pong(t) => {
+                FromHost::Pong {
+                    t,
+                    direct: via_direct,
+                } => {
                     let sample = now_us().saturating_sub(t) as f32 / 1000.0;
-                    let rtt = {
+                    let attached_us = reader_paths.direct_attached_us();
+                    let upd = {
                         let mut s = st.lock().unwrap();
                         s.last_msg = Instant::now();
-                        if let Some(prev) = s.last_rtt_sample {
-                            let diff = (sample - prev).abs();
-                            s.jitter = Some(match s.jitter {
-                                Some(j) => j * 0.75 + diff * 0.25,
-                                None => diff,
-                            });
-                        }
-                        s.last_rtt_sample = Some(sample);
-                        let rtt = match s.rtt {
-                            Some(r) => r * 0.7 + sample * 0.3,
-                            None => sample,
-                        };
-                        s.rtt = Some(rtt);
-                        rtt
+                        s.record_pong(t, via_direct, sample, attached_us)
                     };
-                    // 缺着的画面等多久按它算（见 crate::merge）；同时提供给直连任务做错峰等待
-                    direct_rtt_ms.store(sample.max(rtt).clamp(0.0, u32::MAX as f32) as u32, Ordering::Relaxed);
-                    recv.set_rtt(rtt as f64);
+                    finish_stats_update(upd, &direct_rtt_ms, &mut recv, &out, &acker)?;
                     continue;
                 }
                 FromHost::Control(m) => m,
@@ -785,6 +968,11 @@ pub(super) async fn run(
                 HostMsg::Direct(offer) => {
                     let _ = offers.try_send(offer);
                 }
+                HostMsg::MediaPath { direct, rtt_ms } => {
+                    on_direct.store(direct, Ordering::Relaxed);
+                    let upd = st.lock().unwrap().apply_path(direct, rtt_ms, true);
+                    finish_stats_update(upd, &direct_rtt_ms, &mut recv, &out, &acker)?;
+                }
                 HostMsg::Mic { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不显示麦克风）
                     let state = if state.is_known() {
@@ -825,17 +1013,12 @@ pub(super) async fn run(
                     return Err(Problem::HostUnresponsive.into());
                 }
                 s.stall_pct = stall_share(s.stall_pct, s.reported, s.stalled + s.skipped);
-                let e = SessionEvent::Stats {
-                    fps: s.frames.iter().copied().max().unwrap_or(0) as f32 / dt,
-                    kbps: s.bytes as f32 * 8.0 / 1000.0 / dt,
-                    rtt_ms: s.rtt,
-                    jitter_ms: s.jitter,
-                    stall_pct: s.stall_pct,
-                    width: s.w,
-                    height: s.h,
-                    frames: s.total,
-                    direct: s.direct,
-                };
+                let fps = s.frames.iter().copied().max().unwrap_or(0) as f32 / dt;
+                let kbps = s.bytes as f32 * 8.0 / 1000.0 / dt;
+                s.last_fps = fps;
+                s.last_kbps = kbps;
+                s.emit_on_next_pong = false;
+                let e = s.snapshot(fps, kbps);
                 s.frames = [0; MAX_STREAMS as usize];
                 s.bytes = 0;
                 s.reported = 0;
@@ -1223,5 +1406,88 @@ mod tests {
             serde_json::to_value(&c).unwrap(),
             json!({ "type": "closed", "reason": { "kind": "codeChanged" }, "retry": false })
         );
+    }
+
+    /// 换路前的中转与直连 RTT 互不污染；收到 MediaPath 立即切状态和延迟且不被在途旧帧回退
+    #[test]
+    fn stats_path_switch_separates_rtts_and_ignores_stale_video_path() {
+        let mut s = Stats {
+            last_fps: 60.0,
+            last_kbps: 4200.0,
+            ..Stats::default()
+        };
+
+        // 1. 中转阶段收到 Pong：更新 relay_rtt 与显示延迟
+        let u = s.record_pong(100, false, 90.0, None);
+        assert_eq!(s.display_rtt(), Some(90.0));
+        assert_eq!(u.relay_rtt_ms, Some(90.0));
+
+        // 2. 直连刚建好、画面仍在中转的 0.75s 探测期：直连 Pong 只预热 direct_rtt，不提前拉低显示延迟
+        let u = s.record_pong(200, true, 4.0, Some(150));
+        assert!(u.emit.is_none());
+        assert_eq!(s.display_rtt(), Some(90.0));
+
+        // 若是直连建立前发出的 Ping 跨路回流（t < attached_us），直接忽略
+        let u = s.record_pong(120, true, 48.0, Some(150));
+        assert!(u.active_rtt.is_none());
+        assert_eq!(s.direct_rtt, Some(4.0));
+
+        // 3. 被控端发来 MediaPath(direct=true)：无新视频帧也立即推送事件，延迟直接切到直连值，不从 90ms 衰减
+        let u = s.apply_path(true, Some(3.6), true);
+        assert!(u.ping_now);
+        assert!(matches!(
+            u.emit,
+            Some(SessionEvent::Stats {
+                direct: true,
+                rtt_ms: Some(r),
+                fps,
+                kbps,
+                ..
+            }) if (r - 4.0).abs() < 1e-6 && fps == 60.0 && kbps == 4200.0
+        ));
+
+        // 4. 在途旧中转视频帧迟到（direct=false）：收到过显式 MediaPath 后不能把状态回退成中转
+        let u = s.apply_path(false, None, false);
+        assert!(u.emit.is_none());
+        assert!(s.direct);
+        assert_eq!(s.display_rtt(), Some(4.0));
+
+        // 5. 切回中转时清空 direct_rtt 并立即切回中转延迟
+        let u = s.apply_path(false, Some(86.0), true);
+        assert!(u.ping_now);
+        assert_eq!(s.direct_rtt, None);
+        assert!(matches!(
+            u.emit,
+            Some(SessionEvent::Stats {
+                direct: false,
+                rtt_ms: Some(r),
+                ..
+            }) if (r - 86.0).abs() < 1e-6
+        ));
+    }
+
+    /// 兼容未发 MediaPath 的旧版被控端：首次切直连尚无直连 Pong 时等待干净 Pong 到来再一并补推，避免先闪 `— ms`
+    #[test]
+    fn old_host_waits_for_clean_direct_pong_without_null_flash() {
+        let mut s = Stats::default();
+        s.record_pong(100, false, 80.0, None);
+
+        // 仅靠视频帧发现直连（未经过预热 Pong）：先发 Ping，不立即推 rtt_ms=None
+        let u = s.apply_path(true, None, false);
+        assert!(u.ping_now);
+        assert!(u.emit.is_none());
+
+        // 若混合旧 Ping 回流仍被忽略；等到干净直连 Pong 返回时立刻补推直连状态与真实延迟
+        let u = s.record_pong(120, true, 42.0, Some(200));
+        assert!(u.emit.is_none());
+        let u = s.record_pong(210, true, 5.0, Some(200));
+        assert!(matches!(
+            u.emit,
+            Some(SessionEvent::Stats {
+                direct: true,
+                rtt_ms: Some(r),
+                ..
+            }) if (r - 5.0).abs() < 1e-6
+        ));
     }
 }

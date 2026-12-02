@@ -229,6 +229,14 @@ pub enum HostMsg {
         #[n(1)]
         detail: Option<String>,
     },
+    /// 画面、声音当前走哪条路（被控端换路时发一次，附带本端测出的该路往返时延）。走控制通道
+    #[n(15)]
+    MediaPath {
+        #[n(0)]
+        direct: bool,
+        #[cbor(n(1), default)]
+        rtt_ms: Option<f32>,
+    },
 }
 
 open_enum! {
@@ -304,7 +312,8 @@ impl HostMsg {
             | HostMsg::Bye(_)
             | HostMsg::Direct(_)
             | HostMsg::Mic { .. }
-            | HostMsg::Privacy { .. } => SessionLane::Control,
+            | HostMsg::Privacy { .. }
+            | HostMsg::MediaPath { .. } => SessionLane::Control,
         }
     }
 }

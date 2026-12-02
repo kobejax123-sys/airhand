@@ -535,6 +535,36 @@ mod tests {
         assert!(matches!(back, ControllerMsg::Direct(ref o) if *o == offer));
     }
 
+    /// 画面路径变更通知走控制通道且旧版不认识时可安全跳过
+    #[test]
+    fn media_path_roundtrip_and_forward_compat() {
+        use crate::SessionLane;
+        let msg = HostMsg::MediaPath {
+            direct: true,
+            rtt_ms: Some(3.5),
+        };
+        assert_eq!(msg.lane(), SessionLane::Control);
+        let wire = encode(&msg);
+        let back: HostMsg = next(&mut &wire[..]);
+        assert!(matches!(
+            back,
+            HostMsg::MediaPath {
+                direct: true,
+                rtt_ms: Some(r)
+            } if (r - 3.5).abs() < 1e-6
+        ));
+
+        #[derive(minicbor::Decode)]
+        enum OlderHostMsg {
+            #[n(9)]
+            Bye(#[n(0)] ()),
+        }
+        assert!(matches!(
+            decode::<OlderHostMsg>(&wire[PREFIX..]),
+            Ok(Decoded::Unknown(15))
+        ));
+    }
+
     /// 新版本的控制端发了旧被控端不认识的输入事件：只跳过那一个，同一批里的其它照常执行
     #[test]
     fn unknown_input_events_are_skipped_one_by_one() {

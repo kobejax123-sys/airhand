@@ -542,7 +542,7 @@ async fn serve(
                 direct_ms = ?sel.rtt(Via::Direct),
                 "video and audio switch paths"
             );
-            apply(s, sw);
+            apply(s, sw, sel.rtt(sw.to));
         }
     }
     if sel.media() == Via::Direct {
@@ -552,6 +552,7 @@ async fn serve(
                 to: Via::Relay,
                 lost: true,
             },
+            sel.rtt(Via::Relay),
         );
     }
     s.paths.detach();
@@ -561,8 +562,12 @@ async fn serve(
 
 /// 换路：画面、声音的写任务下一帧走新的路，告诉平台的码率控制（新的路时延不一样；断了的话在途的帧不会确认了），
 /// 断了的话要一个关键帧（接收端不再等断在直连上的帧）
-fn apply(s: &Session, sw: Switch) {
+fn apply(s: &Session, sw: Switch, rtt_ms: Option<f64>) {
     s.paths.set_media(sw.to);
+    let _ = s.out.send(&HostMsg::MediaPath {
+        direct: sw.to == Via::Direct,
+        rtt_ms: rtt_ms.map(|ms| ms as f32),
+    });
     if let Some(acks) = s.acks.get() {
         acks.path_changed(sw.lost);
     }
