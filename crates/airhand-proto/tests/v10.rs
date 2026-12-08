@@ -388,4 +388,33 @@ fn stream_reports_and_quality_keep_their_wire_encoding() {
         hex(&framing::to_vec(&ControllerMsg::Settings(cursor))),
         "82038186181e190fa0190438f500f5"
     );
+    let d = DisplayInfo {
+        index: 0,
+        name: "a".into(),
+        x: 0,
+        y: 0,
+        width: 8,
+        height: 4,
+        primary: true,
+        is_virtual: false,
+    };
+    golden(
+        HostMsg::Displays {
+            displays: vec![d.clone()],
+            current: 0,
+            shown: vec![0],
+        },
+        "820483818700616100000804f5008100",
+    );
+    golden(
+        HostMsg::Displays {
+            displays: vec![DisplayInfo {
+                is_virtual: true,
+                ..d
+            }],
+            current: 0,
+            shown: vec![0],
+        },
+        "820483818800616100000804f5f5008100",
+    );
 }

@@ -202,6 +202,11 @@ fn friendly_name(a: &IMFActivate) -> String {
     "Media Foundation encoder".into()
 }
 
+/// Intel 核显 MFT 在 D3D11 纹理零拷贝路径下容易首帧发紫、创建卡顿并超时失败，改为走内存 NV12（仍用硬件编码）
+fn gpu_zero_copy_supported(name: &str) -> bool {
+    !name.contains("Intel")
+}
+
 /// 这个编码器的长期参考帧信得过吗。恢复帧在报告里说只参考了长期参考帧、实际上却还参考了被放弃的短期参考帧的话，
 /// 控制端解出来是花屏，而且看不出来（只看报告的冒烟测试也看不出来）。所以只用在：
 ///
@@ -551,6 +556,10 @@ impl MfEncoder {
         let mut last_err = anyhow!("no hardware encoder available");
         for activate in enum_hardware(codec) {
             let name = friendly_name(&activate);
+            if gpu.is_some() && !gpu_zero_copy_supported(&name) {
+                last_err = anyhow!("{name} skips GPU zero-copy");
+                continue;
+            }
             // GPU 零拷贝只能用同一块显卡上的编码器（不知道在哪块显卡上的也试试）
             if let Some(g) = gpu
                 && let Ok(luid) = unsafe { activate.GetUINT64(&MFT_ENUM_ADAPTER_LUID) }
@@ -1529,11 +1538,23 @@ mod tests {
                 println!("{name} {codec:?}: {} {sizes:?}", e.info.name);
             }
         }
-        let hw = has_hardware(Codec::H264);
+        let hw = enum_hardware(Codec::H264)
+            .into_iter()
+            .any(|a| gpu_zero_copy_supported(&friendly_name(&a)));
         assert!(
             any || !hw,
             "there's a hardware H.264 encoder but GPU zero-copy didn't work"
         );
+    }
+
+    #[test]
+    fn intel_encoders_skip_gpu_zero_copy() {
+        assert!(!gpu_zero_copy_supported("Intel® Hardware H265 Encoder MFT"));
+        assert!(!gpu_zero_copy_supported(
+            "Intel® Quick Sync Video H.264 Encoder MFT"
+        ));
+        assert!(gpu_zero_copy_supported("NVIDIA H.264 Encoder MFT"));
+        assert!(gpu_zero_copy_supported("AMDh264Encoder"));
     }
 
     #[test]

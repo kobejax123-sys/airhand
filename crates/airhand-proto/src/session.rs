@@ -583,6 +583,7 @@ open_enum! {
 }
 
 #[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct DisplayInfo {
     #[n(0)]
     pub index: u8,
@@ -598,6 +599,10 @@ pub struct DisplayInfo {
     pub height: u32,
     #[n(6)]
     pub primary: bool,
+    /// Airhand 自己拉起的虚拟显示器（补屏或防窥）
+    #[cbor(n(7), skip_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_virtual: bool,
 }
 
 open_enum! {

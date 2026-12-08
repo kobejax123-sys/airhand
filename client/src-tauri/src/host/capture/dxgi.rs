@@ -371,6 +371,7 @@ fn is_primary(desc: &DXGI_OUTPUT_DESC) -> bool {
 }
 
 pub fn displays() -> Result<Vec<DisplayInfo>> {
+    let virtual_name = crate::host::virtual_display::virtual_name();
     Ok(outputs()?
         .iter()
         .enumerate()
@@ -381,6 +382,7 @@ pub fn displays() -> Result<Vec<DisplayInfo>> {
                 .trim_end_matches('\0')
                 .trim_start_matches(r"\\.\")
                 .to_string();
+            let is_virtual = virtual_name.as_deref() == Some(name.as_str());
             DisplayInfo {
                 index: i as u8,
                 name,
@@ -389,6 +391,7 @@ pub fn displays() -> Result<Vec<DisplayInfo>> {
                 width: (r.right - r.left) as u32,
                 height: (r.bottom - r.top) as u32,
                 primary: is_primary(&o.desc),
+                is_virtual,
             }
         })
         .collect())

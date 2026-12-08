@@ -1429,13 +1429,42 @@ mod tests {
         assert_eq!(v["codecs"], json!(["h265"]));
         assert_eq!((&v["shown"], &v["maxStreams"]), (&json!([0]), &json!(1)));
         let d = SessionEvent::Displays {
-            displays: vec![],
+            displays: vec![
+                DisplayInfo {
+                    index: 0,
+                    name: "DISPLAY1".into(),
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                    primary: true,
+                    is_virtual: false,
+                },
+                DisplayInfo {
+                    index: 1,
+                    name: "DISPLAY2".into(),
+                    x: 1920,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                    primary: false,
+                    is_virtual: true,
+                },
+            ],
             current: 1,
             shown: vec![1, 0],
         };
         assert_eq!(
             serde_json::to_value(&d).unwrap(),
-            json!({ "type": "displays", "displays": [], "current": 1, "shown": [1, 0] })
+            json!({
+                "type": "displays",
+                "displays": [
+                    { "index": 0, "name": "DISPLAY1", "x": 0, "y": 0, "width": 1920, "height": 1080, "primary": true },
+                    { "index": 1, "name": "DISPLAY2", "x": 1920, "y": 0, "width": 1920, "height": 1080, "primary": false, "isVirtual": true }
+                ],
+                "current": 1,
+                "shown": [1, 0]
+            })
         );
         let e = SessionEvent::Encoder {
             stream: 1,

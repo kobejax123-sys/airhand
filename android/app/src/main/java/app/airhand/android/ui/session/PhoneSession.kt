@@ -658,6 +658,8 @@ private fun MainMenu(
     val mouseLock by session.mouseLock.collectAsState()
     val hostOs by session.hostOs.collectAsState()
     val safety by session.safety.collectAsState()
+    val displays by session.displays.collectAsState()
+    val currentDisplay by session.currentDisplay.collectAsState()
     val privacy by session.privacyState.collectAsState()
 
     Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -665,9 +667,13 @@ private fun MainMenu(
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(name.ifBlank { Code.format(session.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val currentDisplayInfo = displays.firstOrNull { it.index == currentDisplay }
             val parts = listOfNotNull(
                 encoder?.codec?.label,
                 (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
+                currentDisplayInfo?.let {
+                    stringResource(if (it.isVirtual) R.string.display_virtual else R.string.display_physical)
+                },
                 stats?.let { "${it.fps.roundToInt()} fps" },
                 stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
                 stats?.let { if (it.kbps >= 1000) "%.1f Mbps".format(it.kbps / 1000) else "${it.kbps.roundToInt()} kbps" },
@@ -912,8 +918,13 @@ private fun Displays(session: RemoteSession, onDone: () -> Unit) {
             RadioButton(selected = d.index == current, onClick = null)
             Spacer(Modifier.width(12.dp))
             Column {
+                val labels = listOfNotNull(
+                    stringResource(R.string.display_n, d.index + 1),
+                    if (d.primary) stringResource(R.string.display_primary) else null,
+                    if (d.isVirtual) stringResource(R.string.display_virtual) else null,
+                )
                 Text(
-                    stringResource(R.string.display_n, d.index + 1) + if (d.primary) " · " + stringResource(R.string.display_primary) else "",
+                    labels.joinToString(" · "),
                     style = MaterialTheme.typography.bodyLarge,
                 )
                 Text("${d.width} × ${d.height}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

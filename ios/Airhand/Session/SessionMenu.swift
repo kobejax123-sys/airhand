@@ -65,6 +65,9 @@ struct SessionMenu: View {
             if let r = s.rttMs { parts.append(L.t("latency_ms", Int(r.rounded()))) }
             parts.append(s.kbps >= 1000 ? String(format: "%.1f Mbps", s.kbps / 1000) : "\(Int(s.kbps)) kbps")
             if s.width > 0 { parts.append("\(s.width)×\(s.height)") }
+            if let current = session.displays.first(where: { $0.index == session.currentDisplay }) {
+                parts.append(L.t(current.isVirtual ? "display_virtual" : "display_physical"))
+            }
             parts.append(s.direct ? L.t("path_direct") : L.t("path_relayed"))
         }
         return parts.isEmpty ? (session.hostOs.isEmpty ? Code.format(session.code) : session.hostOs) : parts.joined(separator: " · ")
@@ -361,7 +364,7 @@ struct DisplaysPage: View {
                         Image(systemName: "display").foregroundStyle(Theme.c3)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(d.name.isEmpty ? L.t("display_n", d.index + 1) : d.name).foregroundStyle(Theme.text)
-                            Text("\(d.width)×\(d.height)\(d.primary ? " · " + L.t("display_primary") : "")").font(.caption).foregroundStyle(Theme.sub)
+                            Text("\(d.width)×\(d.height)\(d.primary ? " · " + L.t("display_primary") : "")\(d.isVirtual ? " · " + L.t("display_virtual") : "")").font(.caption).foregroundStyle(Theme.sub)
                         }
                         Spacer()
                         if d.index == session.currentDisplay { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }

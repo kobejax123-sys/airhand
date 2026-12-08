@@ -53,6 +53,7 @@ export interface DisplayInfo {
   width: number;
   height: number;
   primary: boolean;
+  isVirtual?: boolean;
 }
 
 /**

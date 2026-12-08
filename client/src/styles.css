@@ -75,6 +75,8 @@
   --bad-edge-hover: rgba(255, 93, 108, 0.42);
   --tag-hw-fg: #9fd9ff;
   --tag-hw-bg: rgba(18, 211, 238, 0.11);
+  --tag-virtual-fg: #d4c4ff;
+  --tag-virtual-bg: rgba(123, 92, 255, 0.18);
   --dd-active-fg: #fff;
   --dd-active-bg: rgba(91, 124, 255, 0.22);
   --seg-disabled-active-bg: rgba(255, 255, 255, 0.12);
@@ -162,6 +164,8 @@
   --bad-edge-hover: rgba(220, 38, 38, 0.38);
   --tag-hw-fg: #0369a1;
   --tag-hw-bg: rgba(2, 132, 199, 0.11);
+  --tag-virtual-fg: #5b21b6;
+  --tag-virtual-bg: rgba(123, 92, 255, 0.12);
   --dd-active-fg: #2c44c7;
   --dd-active-bg: rgba(76, 125, 255, 0.12);
   --seg-disabled-active-bg: rgba(76, 125, 255, 0.16);
@@ -2009,6 +2013,10 @@ kbd {
 .tag.hw {
   color: var(--tag-hw-fg);
   background: var(--tag-hw-bg);
+}
+.tag.virtual {
+  color: var(--tag-virtual-fg);
+  background: var(--tag-virtual-bg);
 }
 .tb-right {
   flex: none;

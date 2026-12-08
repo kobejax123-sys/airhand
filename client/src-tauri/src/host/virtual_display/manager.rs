@@ -49,6 +49,8 @@ fn run() {
     let mut failures = 0u32;
     // 连着几次查不到显示设置了
     let mut look_failures = 0u32;
+    // 连着几次启用虚拟显示器没起来
+    let mut enable_failures = 0u32;
     // 最近看到的本机主显示器的分辨率：虚拟显示器用一样的
     let mut mode = Mode::default();
     // 这次启用之后已经把虚拟显示器换成了 `mode`
@@ -123,6 +125,9 @@ fn run() {
             mode = m;
         }
         let step = plan.step(wants, &facts, now);
+        if step != Step::Enable {
+            enable_failures = 0;
+        }
         let mut busy = true;
         match step {
             Step::Idle => {
@@ -149,18 +154,24 @@ fn run() {
                 }
             }
             Step::Enable => {
-                info!(?mode, "enabling the virtual display");
+                if enable_failures == 0 || enable_failures.is_multiple_of(LOOK_TRIES) {
+                    info!(?mode, "enabling the virtual display");
+                }
                 if let Err(e) = device::write_settings(mode) {
                     warn!("{e:#}");
                 }
                 match device::set_enabled(true) {
                     Ok(()) => {
+                        enable_failures = 0;
                         enabled_at = Some(now);
                         mode_set = false;
                         bump();
                     }
                     Err(e) => {
-                        warn!("{e:#}");
+                        enable_failures += 1;
+                        if enable_failures == 1 || enable_failures.is_multiple_of(LOOK_TRIES) {
+                            warn!("{e:#}");
+                        }
                         if wants.privacy {
                             fail(crate::host::capture::wire_detail(&e));
                         }
@@ -249,7 +260,9 @@ fn run() {
                 break;
             }
         }
-        let period = if busy {
+        let period = if enable_failures >= LOOK_TRIES {
+            Duration::from_secs(5)
+        } else if busy {
             BUSY
         } else if wants.privacy || wants.sessions || facts.enabled {
             WATCH

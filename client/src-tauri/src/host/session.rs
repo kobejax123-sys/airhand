@@ -143,6 +143,7 @@ fn fallback_display() -> DisplayInfo {
         width: 1,
         height: 1,
         primary: true,
+        is_virtual: false,
     }
 }
 
@@ -841,6 +842,7 @@ mod tests {
             width: w,
             height: h,
             primary: index == 0,
+            is_virtual: false,
         }
     }
 

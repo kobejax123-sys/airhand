@@ -269,6 +269,7 @@ pub fn display_infos() -> Vec<DisplayInfo> {
             width: d.width,
             height: d.height,
             primary: d.primary,
+            is_virtual: super::virtual_display::pixels(d.id).is_some(),
         })
         .collect()
 }
