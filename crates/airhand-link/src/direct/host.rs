@@ -24,8 +24,8 @@ use tracing::{debug, info, warn};
 use super::select::{PROBE_EVERY, Selector, Switch};
 use super::tls::{self, Cert};
 use super::{
-    AuxKeep, LEAD_MAX, LEAD_MIN, ProbeKind, Punch, Via, bind_aux, candidates, primary_public_v4,
-    probe_token, spray_ports, usable,
+    AuxKeep, LEAD_MAX, LEAD_MIN, PROBE_TICK, ProbeKind, Punch, SPRAY_BATCH, Via, bind_aux,
+    candidates, primary_public_v4, probe_token, run_aux_punches, spray_targets, usable,
 };
 use crate::clock::now_us;
 use crate::host::{Acks, Outbox, Request};
@@ -41,17 +41,12 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// 第 1 轮常规打洞的快速超时：正常网络 1 秒内即可直连，超时后迅速切入第 2 轮增强打洞
 const ROUND_1_TIMEOUT: Duration = Duration::from_millis(1200);
-/// 第 2 轮增强打洞的超时：喷洒 2 遍约 2.56 秒，留出握手余量后未中迅速换端口重试第 3 轮
-const ROUND_2_TIMEOUT: Duration = Duration::from_millis(4000);
-/// 打洞探测包每隔这么久发一轮，发这么多轮（约 3.2 秒）
-const PUNCH_EVERY: Duration = Duration::from_millis(80);
+/// 第 2 轮增强打洞的超时：平滑喷洒 2 遍约 3.44 秒，留出握手余量后未中迅速换端口重试第 3 轮
+const ROUND_2_TIMEOUT: Duration = Duration::from_millis(4300);
+/// 打洞主候选探测包发这么多轮（每 2 拍即 80ms 发一轮，共约 3.2 秒）
 const PUNCHES: usize = 40;
-/// 第 2 轮起针对对称 NAT / CGNAT 的辅助多端口数与喷洒端口数
+/// 第 2 轮起针对对称 NAT / CGNAT 的辅助多端口数
 const AUX_HOST_SOCKETS: usize = 96;
-const SPRAY_PORTS_COUNT: usize = 1024;
-const SPRAY_BATCH: usize = 64;
-const AUX_PUNCH_EVERY: Duration = Duration::from_millis(500);
-const AUX_PUNCHES: usize = 5;
 /// 直连断了之后过这么久再来一轮
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
 /// 打不通（例如对称 NAT 或中转偶发抖动）：第 1、2 轮未中尽快切入下一轮换端口重试，第 3 轮后再拉长间隔，最后不再试
@@ -231,8 +226,11 @@ pub(crate) async fn run(mut s: Session) {
         drop(offering);
         let used = match conn {
             Some((conn, first, aux_keep)) => {
+                let via = if aux_keep.is_some() { "aux" } else { "primary" };
                 info!(
                     session_id = s.session_id,
+                    round,
+                    via,
                     peer = %conn.remote_address(),
                     "direct path established"
                 );
@@ -280,22 +278,11 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
     let token = probe_token(&hub.cert.fingerprint, &answer.cert, round);
     let (mut probes, _probe_guard) = hub.punch.listen(token);
     let mut addrs = usable(&answer.addrs, &hub.endpoint);
-    let spray_targets: Vec<SocketAddr> = if round >= 2 {
-        primary_public_v4(&addrs)
-            .map(|pub_v4| {
-                spray_ports(pub_v4.port(), round, SPRAY_PORTS_COUNT)
-                    .into_iter()
-                    .map(|p| SocketAddr::new(pub_v4.ip(), p))
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let spray_targets = spray_targets(&addrs, round);
 
     // 第 2 轮起额外打开一批辅助打洞 socket，向控制端主端口打洞（在对称 NAT 上打开多个映射）并接受握手
     let (aux_tx, mut aux_arrived) = mpsc::channel(AUX_HOST_SOCKETS);
-    let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut _aux_guards = Vec::new();
     let mut aux_tasks = JoinSet::new();
     let mut aux_punches = Vec::new();
@@ -344,24 +331,8 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
         }
         let aux_count = aux_punches.len();
         if aux_count > 0 {
-            aux_tasks.spawn(async move {
-                let mut tick = tokio::time::interval(AUX_PUNCH_EVERY);
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                for _ in 0..AUX_PUNCHES {
-                    tokio::select! {
-                        _ = tick.tick() => {
-                            for p in &aux_punches {
-                                p.send_ping(target, &token);
-                            }
-                        }
-                        _ = stop_rx.changed() => {
-                            if *stop_rx.borrow_and_update() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            });
+            let punches: Vec<_> = aux_punches.into_iter().map(|p| (p, target)).collect();
+            aux_tasks.spawn(run_aux_punches(punches, token, stop_rx));
             debug!(
                 session_id = s.session_id,
                 round,
@@ -374,35 +345,41 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
     drop(aux_tx);
 
     debug!(session_id = s.session_id, round, ?addrs, "punching with direct probes");
+    let mut ping_count = 0usize;
+    let mut pong_count = 0usize;
     // 往控制端的地址发 48 字节打洞探测包（打开本端 NAT 映射并触发对端回显 Pong），
     // 同时动态学习控制端发来探测包的真实来源地址（应对多层 NAT 改写端口）
     let punch = async {
         let mut sent = 0usize;
+        let mut tick_idx = 0usize;
         let mut spray_cursor = 0usize;
+        let spray_total = spray_targets.len() * 2;
         let mut seen_ping = false;
         let mut seen_pong = false;
-        let mut tick = tokio::time::interval(PUNCH_EVERY);
+        let mut tick = tokio::time::interval(PROBE_TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
+            let need_spray =
+                !*stop_tx.borrow() && !spray_targets.is_empty() && spray_cursor < spray_total;
             tokio::select! {
-                _ = tick.tick(), if sent < PUNCHES => {
-                    for a in &addrs {
-                        hub.punch.send_ping(*a, &token);
+                _ = tick.tick(), if sent < PUNCHES || need_spray => {
+                    if tick_idx.is_multiple_of(2) && sent < PUNCHES {
+                        for a in &addrs {
+                            hub.punch.send_ping(*a, &token);
+                        }
+                        sent += 1;
                     }
-                    if !*stop_tx.borrow()
-                        && !spray_targets.is_empty()
-                        && spray_cursor < spray_targets.len() * 2
-                    {
+                    if need_spray {
                         for _ in 0..SPRAY_BATCH {
                             let target = spray_targets[spray_cursor % spray_targets.len()];
                             hub.punch.send_ping(target, &token);
                             spray_cursor += 1;
-                            if spray_cursor >= spray_targets.len() * 2 {
+                            if spray_cursor >= spray_total {
                                 break;
                             }
                         }
                     }
-                    sent += 1;
+                    tick_idx += 1;
                 }
                 ev = probes.recv() => {
                     let Some(ev) = ev else { break };
@@ -419,25 +396,30 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
                         addrs.push(ev.from);
                     }
                     match ev.kind {
-                        ProbeKind::Ping if !seen_ping => {
-                            seen_ping = true;
-                            debug!(
-                                session_id = s.session_id,
-                                round,
-                                peer = %ev.from,
-                                "received controller direct probe ping (replied pong)"
-                            );
+                        ProbeKind::Ping => {
+                            ping_count += 1;
+                            if !seen_ping {
+                                seen_ping = true;
+                                debug!(
+                                    session_id = s.session_id,
+                                    round,
+                                    peer = %ev.from,
+                                    "received controller direct probe ping (replied pong)"
+                                );
+                            }
                         }
-                        ProbeKind::Pong if !seen_pong => {
-                            seen_pong = true;
-                            debug!(
-                                session_id = s.session_id,
-                                round,
-                                peer = %ev.from,
-                                "direct path probe confirmed by controller pong"
-                            );
+                        ProbeKind::Pong => {
+                            pong_count += 1;
+                            if !seen_pong {
+                                seen_pong = true;
+                                debug!(
+                                    session_id = s.session_id,
+                                    round,
+                                    peer = %ev.from,
+                                    "direct path probe confirmed by controller pong"
+                                );
+                            }
                         }
-                        _ => {}
                     }
                 }
             }
@@ -464,6 +446,15 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
     .ok()
     .flatten();
     aux_tasks.abort_all();
+    if res.is_none() {
+        debug!(
+            session_id = s.session_id,
+            round,
+            pings = ping_count,
+            pongs = pong_count,
+            "direct round probe summary"
+        );
+    }
     res
 }
 

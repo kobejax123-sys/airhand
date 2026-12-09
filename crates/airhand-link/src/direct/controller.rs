@@ -23,8 +23,8 @@ use tracing::{debug, info, warn};
 
 use super::tls::{Cert, SERVER_NAME, client_config};
 use super::{
-    AuxKeep, LEAD_MAX, LEAD_MIN, Paths, ProbeEvent, ProbeKind, Punch, bind_aux, candidates,
-    primary_public_v4, probe_token, spray_ports, usable,
+    AuxKeep, LEAD_MAX, LEAD_MIN, PROBE_TICK, Paths, ProbeEvent, ProbeKind, Punch, SPRAY_BATCH,
+    bind_aux, candidates, primary_public_v4, probe_token, run_aux_punches, spray_targets, usable,
 };
 use crate::lanes::{Feed, accept_direct, open_lane};
 
@@ -32,17 +32,12 @@ use crate::lanes::{Feed, accept_direct, open_lane};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 错峰等待超过估算的中转往返时间的余量
 const LEAD_MARGIN: Duration = Duration::from_millis(100);
-/// 控制端发打洞探测包的间隔与最大轮数
-const PROBE_EVERY: Duration = Duration::from_millis(80);
+/// 控制端发主候选探测包的次数（每 2 拍即 80ms 发一轮）
 const MAX_PROBES: usize = 40;
 /// 探测发出后这么久仍未收到回包，则兜底并发起所有候选地址的 QUIC 握手（兼容不回 Pong 的旧版被控端）
 const FALLBACK_CONNECT_AFTER: Duration = Duration::from_millis(600);
-/// 第 2 轮起针对对称 NAT / CGNAT 的辅助多端口数与喷洒端口数
+/// 第 2 轮起针对对称 NAT / CGNAT 的辅助多端口数
 const AUX_CTRL_SOCKETS: usize = 160;
-const SPRAY_PORTS_COUNT: usize = 1024;
-const SPRAY_BATCH: usize = 64;
-const AUX_PUNCH_EVERY: Duration = Duration::from_millis(500);
-const AUX_PUNCHES: usize = 5;
 
 /// 控制端会话的直连任务要的东西
 pub(crate) struct Session {
@@ -146,21 +141,28 @@ pub(crate) async fn run(s: Session) {
         let (conn, _aux_keep) = match conn {
             Ok(c) => c,
             Err(e) => {
-                debug!(session_id, "no direct path this round: {e:#}");
+                debug!(session_id, round = offer.round, "no direct path this round: {e:#}");
                 continue;
             }
         };
+        let via = if _aux_keep.is_some() { "aux" } else { "primary" };
         // 被控端用的是这边开了控制通道的那一条：开不了就用不上；大块通道打开失败时仅控制与媒体走直连
         let send = match open_lane(&conn, session_id, SessionLane::Control).await {
             Ok(s) => s,
             Err(e) => {
-                debug!(session_id, "can't open the direct lanes: {e:#}");
+                debug!(session_id, round = offer.round, via, "can't open the direct lanes: {e:#}");
                 conn.close(0u32.into(), b"lanes");
                 continue;
             }
         };
         let bulk = open_lane(&conn, session_id, SessionLane::Bulk).await.ok();
-        info!(session_id, peer = %conn.remote_address(), "direct path established");
+        info!(
+            session_id,
+            round = offer.round,
+            via,
+            peer = %conn.remote_address(),
+            "direct path established"
+        );
         let mut tasks = JoinSet::new();
         tasks.spawn(accept_direct(conn.clone(), session_id, feed.clone(), None));
         tasks.spawn(paths.attach(conn.clone(), send, bulk));
@@ -209,6 +211,16 @@ fn start_attempt(
     }
 }
 
+#[derive(Default)]
+struct ProbeStats {
+    primary_pings: usize,
+    primary_pongs: usize,
+    aux_pings: usize,
+    aux_pongs: usize,
+    attempted: usize,
+    handshake_failed: usize,
+}
+
 /// 先错峰等被控端发出第一批敲门包、再用 48 字节探测包确认双方 NAT 已放行，
 /// 收到对端探测包/回显后立刻往实测可达的地址发起 QUIC 握手；超时未收到探测回包则兜底尝试全部候选。
 /// 第 2 轮起同时启用辅助多端口与端口喷洒以穿透对称 NAT / CGNAT。
@@ -229,18 +241,7 @@ async fn connect(
         return Err(anyhow::anyhow!("the host has no usable address"));
     }
     let config = client_config(cert, host)?;
-    let spray_targets: Vec<SocketAddr> = if round >= 2 {
-        primary_public_v4(addrs)
-            .map(|pub_v4| {
-                spray_ports(pub_v4.port(), round, SPRAY_PORTS_COUNT)
-                    .into_iter()
-                    .map(|p| SocketAddr::new(pub_v4.ip(), p))
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let spray_targets = spray_targets(addrs, round);
 
     let (aux_tx, mut aux_probes) = mpsc::channel::<(usize, ProbeEvent)>(256);
     let mut aux_pool: Vec<Option<(Endpoint, std::net::UdpSocket)>> = Vec::new();
@@ -287,6 +288,7 @@ async fn connect(
     }
     drop(aux_tx);
 
+    let mut stats = ProbeStats::default();
     let outcome = tokio::time::timeout(CONNECT_TIMEOUT, async {
         let mut attempts: JoinSet<(
             Option<usize>,
@@ -316,7 +318,7 @@ async fn connect(
             Some((idx, ev)) = aux_probes.recv() => Some(Early::Aux(idx, ev)),
         };
         let mut stop_spray = false;
-        let (aux_stop_tx, mut aux_stop_rx) = tokio::sync::watch::channel(false);
+        let (aux_stop_tx, aux_stop_rx) = tokio::sync::watch::channel(false);
         match early {
             Some(Early::Primary(ev)) => {
                 debug!(
@@ -325,9 +327,13 @@ async fn connect(
                     kind = ?ev.kind,
                     "direct probe arrived early during lead wait"
                 );
-                if ev.kind == ProbeKind::Pong {
-                    stop_spray = true;
-                    let _ = aux_stop_tx.send_replace(true);
+                match ev.kind {
+                    ProbeKind::Ping => stats.primary_pings += 1,
+                    ProbeKind::Pong => {
+                        stats.primary_pongs += 1;
+                        stop_spray = true;
+                        let _ = aux_stop_tx.send_replace(true);
+                    }
                 }
                 start_attempt(
                     None,
@@ -338,6 +344,7 @@ async fn connect(
                     &mut attempts,
                     &mut last,
                 );
+                stats.attempted = tried.len();
             }
             Some(Early::Aux(idx, ev)) => {
                 debug!(
@@ -347,9 +354,13 @@ async fn connect(
                     kind = ?ev.kind,
                     "auxiliary direct probe arrived early during lead wait"
                 );
-                if ev.kind == ProbeKind::Pong {
-                    stop_spray = true;
-                    let _ = aux_stop_tx.send_replace(true);
+                match ev.kind {
+                    ProbeKind::Ping => stats.aux_pings += 1,
+                    ProbeKind::Pong => {
+                        stats.aux_pongs += 1;
+                        stop_spray = true;
+                        let _ = aux_stop_tx.send_replace(true);
+                    }
                 }
                 if let Some((ep, _)) = &aux_pool[idx] {
                     start_attempt(
@@ -361,6 +372,7 @@ async fn connect(
                         &mut attempts,
                         &mut last,
                     );
+                    stats.attempted = tried.len();
                 }
             }
             None => {}
@@ -369,62 +381,52 @@ async fn connect(
         // 错峰等待结束后再启动辅助端口发送，避免提前撞死被控端的多层 NAT
         if !aux_punches.is_empty() && !*aux_stop_rx.borrow() {
             let punches = std::mem::take(&mut aux_punches);
-            aux_tasks.spawn(async move {
-                let mut tick = tokio::time::interval(AUX_PUNCH_EVERY);
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                for _ in 0..AUX_PUNCHES {
-                    tokio::select! {
-                        _ = tick.tick() => {
-                            for (p, target) in &punches {
-                                p.send_ping(*target, &token);
-                            }
-                        }
-                        _ = aux_stop_rx.changed() => {
-                            if *aux_stop_rx.borrow_and_update() {
-                                break;
-                            }
-                        }
-                    }
-                }
-            });
+            aux_tasks.spawn(run_aux_punches(punches, token, aux_stop_rx));
         }
 
         let mut sent = 0usize;
+        let mut tick_idx = 0usize;
         let mut spray_cursor = 0usize;
-        let mut tick = tokio::time::interval(PROBE_EVERY);
+        let spray_total = spray_targets.len() * 2;
+        let mut tick = tokio::time::interval(PROBE_TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let fallback = tokio::time::sleep(FALLBACK_CONNECT_AFTER);
         tokio::pin!(fallback);
         let mut fallback_done = false;
 
         loop {
+            let need_spray = !stop_spray && !spray_targets.is_empty() && spray_cursor < spray_total;
             tokio::select! {
-                _ = tick.tick(), if sent < MAX_PROBES => {
-                    if sent == 0 {
-                        debug!(session_id, ?addrs, "sending direct probe pings");
+                _ = tick.tick(), if sent < MAX_PROBES || need_spray => {
+                    if tick_idx.is_multiple_of(2) && sent < MAX_PROBES {
+                        if sent == 0 {
+                            debug!(session_id, ?addrs, "sending direct probe pings");
+                        }
+                        for &addr in addrs {
+                            punch.send_ping(addr, &token);
+                        }
+                        sent += 1;
                     }
-                    for &addr in addrs {
-                        punch.send_ping(addr, &token);
-                    }
-                    if !stop_spray
-                        && !spray_targets.is_empty()
-                        && spray_cursor < spray_targets.len() * 2
-                    {
+                    if need_spray {
                         for _ in 0..SPRAY_BATCH {
                             let target = spray_targets[spray_cursor % spray_targets.len()];
                             punch.send_ping(target, &token);
                             spray_cursor += 1;
-                            if spray_cursor >= spray_targets.len() * 2 {
+                            if spray_cursor >= spray_total {
                                 break;
                             }
                         }
                     }
-                    sent += 1;
+                    tick_idx += 1;
                 }
                 Some(ev) = probes.recv() => {
-                    if ev.kind == ProbeKind::Pong {
-                        stop_spray = true;
-                        let _ = aux_stop_tx.send_replace(true);
+                    match ev.kind {
+                        ProbeKind::Ping => stats.primary_pings += 1,
+                        ProbeKind::Pong => {
+                            stats.primary_pongs += 1;
+                            stop_spray = true;
+                            let _ = aux_stop_tx.send_replace(true);
+                        }
                     }
                     if !tried.contains(&(None, ev.from)) {
                         debug!(
@@ -443,11 +445,16 @@ async fn connect(
                         &mut attempts,
                         &mut last,
                     );
+                    stats.attempted = tried.len();
                 }
                 Some((idx, ev)) = aux_probes.recv() => {
-                    if ev.kind == ProbeKind::Pong {
-                        stop_spray = true;
-                        let _ = aux_stop_tx.send_replace(true);
+                    match ev.kind {
+                        ProbeKind::Ping => stats.aux_pings += 1,
+                        ProbeKind::Pong => {
+                            stats.aux_pongs += 1;
+                            stop_spray = true;
+                            let _ = aux_stop_tx.send_replace(true);
+                        }
                     }
                     if !tried.contains(&(Some(idx), ev.from)) {
                         debug!(
@@ -468,6 +475,7 @@ async fn connect(
                             &mut attempts,
                             &mut last,
                         );
+                        stats.attempted = tried.len();
                     }
                 }
                 _ = &mut fallback, if !fallback_done => {
@@ -489,6 +497,7 @@ async fn connect(
                             &mut last,
                         );
                     }
+                    stats.attempted = tried.len();
                     if attempts.is_empty() {
                         return Err(last);
                     }
@@ -502,12 +511,14 @@ async fn connect(
                             return Ok((conn, aux_keep));
                         }
                         Ok((_maybe_idx, addr, Err(e))) => {
+                            stats.handshake_failed += 1;
                             debug!(session_id, peer = %addr, "direct QUIC handshake failed: {e}");
                             last = e.into();
                         }
                         Err(e) => last = e.into(),
                     }
-                    if fallback_done && attempts.is_empty() && sent >= MAX_PROBES {
+                    let spray_done = stop_spray || spray_targets.is_empty() || spray_cursor >= spray_total;
+                    if fallback_done && attempts.is_empty() && sent >= MAX_PROBES && spray_done {
                         return Err(last);
                     }
                 }
@@ -516,11 +527,25 @@ async fn connect(
         }
     })
     .await
-    .map_err(|_| anyhow::anyhow!("timed out connecting the direct path"))?;
+    .map_err(|_| anyhow::anyhow!("timed out connecting the direct path"));
 
     aux_tasks.abort_all();
     for (ep, _) in aux_pool.into_iter().flatten() {
         ep.close(0u32.into(), b"unused");
+    }
+    let outcome = outcome.and_then(|r| r);
+    if outcome.is_err() {
+        debug!(
+            session_id,
+            round,
+            primary_pings = stats.primary_pings,
+            primary_pongs = stats.primary_pongs,
+            aux_pings = stats.aux_pings,
+            aux_pongs = stats.aux_pongs,
+            attempted = stats.attempted,
+            handshake_failed = stats.handshake_failed,
+            "direct round probe summary"
+        );
     }
     outcome
 }

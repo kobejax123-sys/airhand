@@ -39,6 +39,17 @@ pub(crate) use socket::{AuxKeep, ProbeEvent, ProbeKind, bind, bind_aux, probe_to
 /// 控制端等被控端先发探测包的时间范围
 pub(crate) const LEAD_MIN: Duration = Duration::from_millis(80);
 pub(crate) const LEAD_MAX: Duration = Duration::from_millis(2500);
+/// 打洞主循环节拍（40ms）：主候选地址每两拍（80ms）发一次，端口喷洒每拍小批量发出以减轻突发丢包
+pub(crate) const PROBE_TICK: Duration = Duration::from_millis(40);
+/// 每拍喷洒的端口数量
+pub(crate) const SPRAY_BATCH: usize = 24;
+/// 第 2 轮起针对对称 NAT / CGNAT 的喷洒端口数与辅助打洞节奏
+const SPRAY_PORTS_ROUND_2: usize = 1024;
+const SPRAY_PORTS_ROUND_3: usize = 1536;
+const AUX_PUNCH_BATCH: usize = 24;
+const AUX_CHUNK_EVERY: Duration = Duration::from_millis(25);
+const AUX_PUNCH_EVERY: Duration = Duration::from_millis(600);
+const AUX_PUNCHES: usize = 5;
 
 /// 问路由用的公网地址（[`route_ip`]：UDP 的 connect 不发包，哪个公网地址都行）
 const PUBLIC_V4: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53);
@@ -86,6 +97,71 @@ pub(crate) fn primary_public_v4(addrs: &[SocketAddr]) -> Option<SocketAddr> {
         }
         IpAddr::V6(_) => false,
     })
+}
+
+/// 第 2 轮覆盖 1024 个端口，第 3 轮起扩大到 1536 个端口以提升跨段命中率
+pub(crate) fn spray_count(round: u32) -> usize {
+    if round >= 3 {
+        SPRAY_PORTS_ROUND_3
+    } else {
+        SPRAY_PORTS_ROUND_2
+    }
+}
+
+/// 生成第 2 轮起的端口喷洒目标列表（基于对端主公网 IPv4 地址）
+pub(crate) fn spray_targets(addrs: &[SocketAddr], round: u32) -> Vec<SocketAddr> {
+    if round < 2 {
+        return Vec::new();
+    }
+    primary_public_v4(addrs)
+        .map(|pub_v4| {
+            spray_ports(pub_v4.port(), round, spray_count(round))
+                .into_iter()
+                .map(|p| SocketAddr::new(pub_v4.ip(), p))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 分批平滑发送辅助打洞包，避免百余个 socket 同步群发拥塞路由或触发 UDP 限流；收到停止信号立即退出
+pub(crate) async fn run_aux_punches(
+    punches: Vec<(Punch, SocketAddr)>,
+    token: [u8; 16],
+    mut stop_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    for round in 0..AUX_PUNCHES {
+        let round_start = tokio::time::Instant::now();
+        let mut chunks = punches.chunks(AUX_PUNCH_BATCH).peekable();
+        while let Some(chunk) = chunks.next() {
+            if *stop_rx.borrow_and_update() {
+                return;
+            }
+            for (p, target) in chunk {
+                p.send_ping(*target, &token);
+            }
+            if chunks.peek().is_some() {
+                tokio::select! {
+                    _ = tokio::time::sleep(AUX_CHUNK_EVERY) => {}
+                    changed = stop_rx.changed() => {
+                        if changed.is_err() || *stop_rx.borrow_and_update() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        if round + 1 < AUX_PUNCHES {
+            let next_at = round_start + AUX_PUNCH_EVERY;
+            tokio::select! {
+                _ = tokio::time::sleep_until(next_at) => {}
+                changed = stop_rx.changed() => {
+                    if changed.is_err() || *stop_rx.borrow_and_update() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// 第 2 轮起针对对称 NAT / 端口漂移的探测端口列表：先扫 `base` 邻近 `±16`，再撒向 `±4096` 与全端口段。
@@ -221,5 +297,57 @@ mod tests {
         assert!(!r2.contains(&29355));
         assert!(r2.iter().all(|&p| p >= 1024));
         assert_ne!(r2[40..], r3[40..]);
+    }
+
+    #[test]
+    fn spray_targets_scale_up_on_round_3() {
+        let addrs: Vec<SocketAddr> = vec![
+            "192.168.1.2:5000".parse().unwrap(),
+            "183.253.42.80:29355".parse().unwrap(),
+        ];
+        assert!(spray_targets(&addrs, 1).is_empty());
+        assert_eq!(spray_targets(&addrs, 2).len(), SPRAY_PORTS_ROUND_2);
+        assert_eq!(spray_targets(&addrs, 3).len(), SPRAY_PORTS_ROUND_3);
+    }
+
+    #[tokio::test]
+    async fn run_aux_punches_chunks_and_stops_on_signal() {
+        let loopback: SocketAddr = (Ipv4Addr::LOCALHOST, 0).into();
+        let ((rx_sock, rx_punch, rx_rt), _) = bind_aux(loopback).unwrap();
+        let rx_ep = Endpoint::new_with_abstract_socket(
+            quinn::EndpointConfig::default(),
+            None,
+            rx_sock,
+            rx_rt,
+        )
+        .unwrap();
+        let target: SocketAddr = (Ipv4Addr::LOCALHOST, rx_ep.local_addr().unwrap().port()).into();
+        let token = probe_token(&[1u8; 32], &[2u8; 32], 2);
+        let (mut probes, _guard) = rx_punch.listen(token);
+
+        let mut punches = Vec::new();
+        let mut keep_eps = Vec::new();
+        for _ in 0..(AUX_PUNCH_BATCH + 4) {
+            let ((sock, punch, rt), _) = bind_aux(loopback).unwrap();
+            let ep =
+                Endpoint::new_with_abstract_socket(quinn::EndpointConfig::default(), None, sock, rt)
+                    .unwrap();
+            keep_eps.push(ep);
+            punches.push((punch, target));
+        }
+
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(run_aux_punches(punches, token, stop_rx));
+        let first = tokio::time::timeout(Duration::from_secs(2), probes.recv())
+            .await
+            .unwrap();
+        assert!(first.is_some());
+        let _ = stop_tx.send_replace(true);
+        tokio::time::timeout(Duration::from_millis(200), task)
+            .await
+            .expect("aux punch loop did not stop promptly")
+            .unwrap();
+        drop(keep_eps);
+        drop(rx_ep);
     }
 }
