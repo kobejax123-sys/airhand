@@ -9,7 +9,7 @@ import { store, useSession, useStore } from "../lib/store";
 import { IconInfo } from "./Icons";
 import { Popover } from "./Popover";
 
-const FPS = [15, 24, 30, 60, 90, 120];
+const FPS = [24, 30, 60, 75, 90, 120];
 /** 没有 label 的是"原始分辨率"（文字随界面语言） */
 const RES: { v: number; label?: string }[] = [
   { v: 720, label: "720p" },
