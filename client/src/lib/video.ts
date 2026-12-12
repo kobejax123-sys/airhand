@@ -96,6 +96,12 @@ export class VideoPlayer {
     }, ms);
   }
 
+  /** 把当前画面存成 PNG；还没解出过任何一帧时是 null */
+  snapshot(): Promise<Blob | null> {
+    if (!this.last) return Promise.resolve(null);
+    return this.options.canvas.convertToBlob({ type: "image/png" });
+  }
+
   /** 画面不要了：连最后一帧也放掉 */
   dispose() {
     this.reset();

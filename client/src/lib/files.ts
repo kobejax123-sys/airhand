@@ -265,7 +265,7 @@ export async function download(
   if (single) {
     const parts: Uint8Array[] = [];
     await fetchFile(api, sid, clip, single, async (c) => void parts.push(c), step);
-    save(new Blob(parts as BlobPart[]), single.path[single.path.length - 1]);
+    saveBlob(new Blob(parts as BlobPart[]), single.path[single.path.length - 1]);
     return true;
   }
   const zip = new ZipWriter();
@@ -280,11 +280,11 @@ export async function download(
     zip.file(name, parts, want.mtime);
   }
   const first = items[0]?.path[0] ?? "files";
-  save(zip.finish(), `${items.length === 1 ? first : "airhand-files"}.zip`);
+  saveBlob(zip.finish(), `${items.length === 1 ? first : "airhand-files"}.zip`);
   return true;
 }
 
-function save(blob: Blob, name: string) {
+export function saveBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

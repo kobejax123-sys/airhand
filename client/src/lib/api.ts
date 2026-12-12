@@ -442,6 +442,11 @@ export interface Backend {
   }): void;
   /** 读取本机剪贴板文本（用于"作为按键输入"） */
   localClipboardText(): Promise<string>;
+  /**
+   * 把远端画面存成本地图片（PNG）。网页版走浏览器下载，返回 null；
+   * 桌面版存进本机的图片（或下载）目录，返回存好的路径
+   */
+  saveImage(name: string, data: ArrayBuffer): Promise<string | null>;
   /** 切换到被控端（只有桌面版） */
   switchToHost(): Promise<void>;
   /** 切换界面语言（桌面版同时作用于托盘菜单） */

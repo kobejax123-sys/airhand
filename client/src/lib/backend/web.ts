@@ -14,6 +14,7 @@ import type {
   SessionInfo,
 } from "../api";
 import { ConsoleLink, type MediaView } from "../console";
+import { saveBlob } from "../files";
 import { getLang } from "../i18n";
 
 /** 一个会话的剪贴板同步 */
@@ -206,6 +207,11 @@ class WebConsole extends ConsoleLink implements Backend {
     const text = await this.readClipboard(true);
     if (text === null) throw { kind: "clipboardBlocked" } satisfies Problem;
     return text;
+  }
+
+  saveImage(name: string, data: ArrayBuffer) {
+    saveBlob(new Blob([data], { type: "image/png" }), name);
+    return Promise.resolve<string | null>(null);
   }
 
   // 网页版没有被控端模式、托盘和窗口

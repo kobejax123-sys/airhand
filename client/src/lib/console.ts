@@ -69,6 +69,8 @@ export interface MediaView {
   addCanvas(stream: number, canvas: HTMLCanvasElement): void;
   /** 第 stream 路画面怎么显示：显示区域（设备像素；null = 1:1 显示）、画面增强的强度（见 enhance.ts） */
   setLayout(stream: number, area: Area | null, enhance: EnhanceLevel): void;
+  /** 第 stream 路的当前画面存成 PNG（还没解出过任何一帧时是 null） */
+  capture(stream: number): Promise<Blob | null>;
   /** 会话关掉了 */
   dispose(): void;
 }
@@ -133,6 +135,17 @@ export class ConsoleLink {
   /** 在等的被控端的文件的一块 */
   private reads = new Map<number, { resolve: (d: Uint8Array) => void; reject: (e: FileError) => void; timer: ReturnType<typeof setTimeout> }>();
   private nextRead = 1;
+  /** 在等的截屏（capture 的 req → 回答） */
+  private captures = new Map<number, (blob: Blob | null) => void>();
+  private nextCapture = 1;
+
+  private captureView(id: number, stream: number): Promise<Blob | null> {
+    const req = this.nextCapture++;
+    return new Promise((resolve) => {
+      this.captures.set(req, resolve);
+      this.post({ t: "capture", id, stream, req });
+    });
+  }
 
   /** `url`：控制端服务的 WebSocket 地址（每次连接前取一次） */
   constructor(url: () => Promise<string>) {
@@ -168,6 +181,8 @@ export class ConsoleLink {
       r.reject("closed");
     }
     this.reads.clear();
+    for (const r of this.captures.values()) r(null);
+    this.captures.clear();
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
       p.reject(LOST);
@@ -277,6 +292,13 @@ export class ConsoleLink {
         clearTimeout(r.timer);
         if (m.err === NO_ERROR) r.resolve(m.data);
         else r.reject(FILE_ERRORS[m.err] ?? "io");
+        return;
+      }
+      case "captured": {
+        const r = this.captures.get(m.req);
+        if (!r) return;
+        this.captures.delete(m.req);
+        r(m.blob);
         return;
       }
     }
@@ -414,6 +436,7 @@ export class ConsoleLink {
         this.post({ t: "canvas", id, stream, canvas: offscreen }, [offscreen]);
       },
       setLayout: (stream, area, enhance) => this.post({ t: "layout", id, stream, area, enhance }),
+      capture: (stream) => this.captureView(id, stream),
       dispose: () => {
         this.views.delete(id);
         this.post({ t: "drop", id });

@@ -8,6 +8,7 @@ import { CODEC_LABEL } from "../lib/presets";
 import { formatDuration, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore } from "../lib/store";
 import {
+  IconCamera,
   IconChevron,
   IconClipboard,
   IconCpu,
@@ -642,6 +643,22 @@ export function SessionView({ s }: { s: RemoteSession }) {
               {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
             </div>
           )}
+          <button
+            className="tb-btn icon"
+            title={t("session.saveScreenshot")}
+            disabled={!live}
+            onClick={() => {
+              void s.screenshot().then(
+                (path) =>
+                  setToast(
+                    path ? t("session.screenshotSavedTo", { path }) : t("session.screenshotSaved"),
+                  ),
+                () => setToast(t("session.screenshotFailed")),
+              );
+            }}
+          >
+            <IconCamera size={17} />
+          </button>
           <button
             className={`tb-btn icon ${s.scaleMode === "native" ? "on" : ""}`}
             title={s.scaleMode === "fit" ? t("session.toNative") : t("session.toFit")}

@@ -62,6 +62,15 @@ export const IconMonitor = (p: P) =>
       <path d="M8 20.5h8M12 16.5v4" />
     </>,
   );
+/** 截屏（把当前远端画面存成本地图片） */
+export const IconCamera = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M4 7.5h3l2-3h6l2 3h3v12H4z" />
+      <circle cx="12" cy="13" r="3.4" />
+    </>,
+  );
 export const IconClose = (p: P) => base(p, <path d="M6 6l12 12M18 6L6 18" />);
 /** 放到单独的窗口里（弹出窗口） */
 export const IconPopOut = (p: P) =>

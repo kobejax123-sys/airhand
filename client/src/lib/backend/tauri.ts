@@ -75,6 +75,10 @@ class DesktopConsole extends ConsoleLink implements Backend {
     return invoke<string>("clipboard_text");
   }
 
+  saveImage(name: string, data: ArrayBuffer) {
+    return invoke<string>("save_image", { name, data: Array.from(new Uint8Array(data)) });
+  }
+
   switchToHost() {
     return invoke<void>("switch_to_host");
   }

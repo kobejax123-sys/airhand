@@ -811,6 +811,47 @@ async fn devices_save(
         .map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
+/// 控制台把远端画面存成本地图片（PNG）：Windows 存进 `%LOCALAPPDATA%\Airhand`（安装目录在
+/// Program Files 里、普通用户写不了），其他平台用图片目录；都写不了就报错；返回存好的路径
+#[tauri::command]
+async fn save_image(name: String, data: Vec<u8>) -> Result<String, Problem> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+        #[cfg(windows)]
+        if let Some(dir) = dirs::data_local_dir() {
+            candidates.push(dir.join("Airhand"));
+        }
+        if let Some(dir) = dirs::picture_dir().or_else(dirs::download_dir).or_else(dirs::home_dir) {
+            candidates.push(dir);
+        }
+        let name = name.replace(['/', '\\', '\0'], "_");
+        let stem = name.strip_suffix(".png").unwrap_or(&name);
+        let mut last = None;
+        for dir in candidates {
+            if std::fs::create_dir_all(&dir).is_err() {
+                continue;
+            }
+            let mut path = dir.join(format!("{stem}.png"));
+            for i in 1u32.. {
+                if !path.exists() {
+                    break;
+                }
+                path = dir.join(format!("{stem}-{i}.png"));
+            }
+            match std::fs::write(&path, &data) {
+                Ok(()) => return Ok(path.to_string_lossy().into_owned()),
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(Problem::failed(format!(
+            "can't save the screenshot: {}",
+            last.map(|e| e.to_string()).unwrap_or_else(|| "no directory".into())
+        )))
+    })
+    .await
+    .map_err(Problem::failed)?
+}
+
 /// 中转服务器的设置（控制台的服务器详情里显示、修改）
 #[tauri::command]
 async fn server_config() -> Result<config::ServerConfig, Problem> {
@@ -1117,6 +1158,7 @@ pub fn run() {
             switch_to_host,
             devices_load,
             devices_save,
+            save_image,
             server_config,
             set_server_config,
         ])

@@ -46,6 +46,8 @@ yuvutils-rs = "0.8"
 fast_image_resize = "6"
 # 声音：libopus（随包源码静态编译）
 opus = "0.4"
+# 用户目录（图片、下载）：截屏存到本机、config.toml 在 macOS / Linux 上放系统建议的配置目录
+dirs = "7"
 
 [target.'cfg(windows)'.dependencies]
 # 从本机 Steam 的安装目录或自解压 ZIP 读取虚拟麦克风驱动
@@ -101,10 +103,6 @@ windows = { version = "0.62", features = [
   "Win32_UI_Shell_Common",
   "Win32_Security",
 ] }
-
-# macOS / Linux：config.toml 放在系统建议的用户配置目录（~/Library/Application Support、~/.config）
-[target.'cfg(not(windows))'.dependencies]
-dirs = "7"
 
 # Linux 被控端：X11（MIT-SHM 采集 + DAMAGE 变化检测 + XFIXES 光标/剪贴板 + XTEST 注入），
 # 声音用 PulseAudio（PipeWire 的 pipewire-pulse 同样适用）监听默认输出设备。

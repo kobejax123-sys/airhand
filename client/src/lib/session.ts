@@ -1721,6 +1721,17 @@ export class RemoteSession {
     this.emit();
   }
 
+  /** 把当前远端画面存成本地图片（PNG）。网页版走浏览器下载（null）；桌面版返回存好的路径；还没有画面时 null */
+  async screenshot(): Promise<string | null> {
+    if (this.sid === null || this.disposed) return null;
+    const blob = await this.view.capture(this.currentDisplay);
+    if (!blob) return null;
+    const d = new Date();
+    const p = (n: number) => String(n).padStart(2, "0");
+    const name = `airhand-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}.png`;
+    return api.saveImage(name, await blob.arrayBuffer());
+  }
+
   dismissNotice() {
     if (this.notice?.kind === "awdl" || this.notice?.kind === "windowsToGo") this.dismissedTips.add(this.notice.kind);
     this.notice = null;
