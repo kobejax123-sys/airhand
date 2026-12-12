@@ -4,6 +4,8 @@
 
 ## Relay server
 
+> If you are deploying on a shared-IP (NAT port-forwarding) VPS or an Ubuntu server without direct access to GitHub / Docker registries, see the non-Docker guide in [Direct Deployment Guide for NAT / Mainland China Servers](deploy-nat.md).
+
 The server listens on **UDP 4433**. On first start it generates a self-signed certificate in the `data/` directory next to `docker-compose.yml`. **Keep that directory**: clients recognise the server by the certificate's fingerprint, and it holds the SQLite database with the hosts' fixed control codes (`airhand.db`, plus its `-wal` / `-shm` files while the server runs). Every host that keeps its code (the desktop client with its `config.toml`, Android) gets the same code back from it, however long it has been offline.
 
 Upgrade the clients, web console service and relay together. All use signaling v10 and send video on one QUIC stream per frame. [Frame streams and reference invalidation](architecture.md#frame-streams-and-reference-invalidation)

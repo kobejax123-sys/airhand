@@ -4,6 +4,8 @@
 
 ## 中转服务器
 
+> 如果是共享 IP（NAT 端口转发）或国内无法直连 GitHub / Docker 镜像源的 Ubuntu 服务器，不用 Docker 直接编译部署的步骤见 [NAT / 国内服务器部署指南](deploy-nat.zh-CN.md)。
+
 服务器监听 **UDP 4433**。首次启动时会在 `docker-compose.yml` 同目录的 `data/` 下生成自签名证书，**请保留这个目录**：客户端靠证书指纹认出服务器，被控端固定的控制码也记在这里的 SQLite 数据库里（`airhand.db`，服务器运行时旁边还有 `-wal`、`-shm` 两个文件）。保存控制码的被控端（有 `config.toml` 的桌面客户端、Android）不管离线多久，都能从这里取回原来的控制码。
 
 客户端、网页控制台服务和中转服务器均使用信令 v10，请一起升级。视频每帧独占一条 QUIC 流。[帧流与参考帧失效](architecture.zh-CN.md#帧流与参考帧失效)
