@@ -984,6 +984,11 @@ export class RemoteSession {
     this.layout();
   }
 
+  /** 分辨率保持策略（store 的 keepResolution）变了：立即重算并下发 view */
+  refreshView() {
+    this.updateView(true);
+  }
+
   /** 本地光标的设置（store 的 localCursor）变了 */
   refreshCursor() {
     this.applyCursor();
@@ -1265,19 +1270,22 @@ export class RemoteSession {
     const ds = this.wanted();
     const limits = ds.map(() => 0);
     const vp = this.viewport;
+    // 多屏总览缩略图（!interactive）仍按缩略图大小请求；弹出窗口独立显示，直接跟随全局设置
+    const keepAll = store.get().keepResolution;
+    const keepRes = this.interactive && keepAll;
     // 在主窗口里的是第几项
     const main = ds.map((_, k) => k).filter((k) => !this.homeOf(ds[k]));
     const infos = main.map((k) => this.displays[ds[k]]);
-    if (vp && !this.nativeScale && infos.length === 1) {
+    if (vp && !this.nativeScale && !keepRes && infos.length === 1) {
       limits[main[0]] = viewMaxShort(infos[0].width, infos[0].height, vp.w, vp.h);
-    } else if (vp && !this.nativeScale && infos.length > 1) {
+    } else if (vp && !this.nativeScale && !keepRes && infos.length > 1) {
       const { tiles } = layoutTiles(placeDisplays(infos), vp);
       infos.forEach((d, j) => (limits[main[j]] = viewMaxShort(d.width, d.height, tiles[j].w, tiles[j].h)));
     }
     ds.forEach((display, k) => {
       const area = this.homeOf(display)?.viewport;
       const d = this.displays[display];
-      if (area) limits[k] = viewMaxShort(d.width, d.height, area.w, area.h);
+      if (area && !keepAll) limits[k] = viewMaxShort(d.width, d.height, area.w, area.h);
     });
     return ds.map((display, k) => ({ display, maxShort: limits[k] }));
   }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { initialEnhance, loadEnhance, normalizeEnhance } from "../src/lib/enhance.ts";
+import { initialKeepResolution, loadKeepResolution } from "../src/lib/fit.ts";
 import { applyThemeToDoc, initialTheme, loadTheme, normalizeTheme, saveTheme, THEME_KEY } from "../src/lib/theme.ts";
 
 test("normalizeTheme 遇到无效值时回退到默认极光主题", () => {
@@ -97,5 +98,25 @@ test("initialEnhance 优先读取桌面端注入的增强档位，无注入或�
   } finally {
     if (prev === undefined) delete g.__AIRHAND_ENHANCE__;
     else g.__AIRHAND_ENHANCE__ = prev;
+  }
+});
+
+test("initialKeepResolution 优先读取桌面端注入的设置，无注入或无效值时回退", () => {
+  const g = globalThis as { __AIRHAND_KEEP_RESOLUTION__?: unknown };
+  const prev = g.__AIRHAND_KEEP_RESOLUTION__;
+  try {
+    g.__AIRHAND_KEEP_RESOLUTION__ = true;
+    assert.equal(initialKeepResolution(), true);
+    g.__AIRHAND_KEEP_RESOLUTION__ = false;
+    assert.equal(initialKeepResolution(), false);
+    g.__AIRHAND_KEEP_RESOLUTION__ = "invalid";
+    assert.equal(initialKeepResolution(), false);
+    delete g.__AIRHAND_KEEP_RESOLUTION__;
+    assert.equal(initialKeepResolution(), false);
+    assert.equal(loadKeepResolution({ getItem: () => "1" }), true);
+    assert.equal(loadKeepResolution({ getItem: () => "0" }), false);
+  } finally {
+    if (prev === undefined) delete g.__AIRHAND_KEEP_RESOLUTION__;
+    else g.__AIRHAND_KEEP_RESOLUTION__ = prev;
   }
 });

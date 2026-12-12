@@ -23,8 +23,9 @@ test("1:1（原始大小显示、或者和显示区域差不多大）：只锐�
   assert.deepEqual(renderPlan(1600, 1000, { w: 1650, h: 1030 }, "high"), { w: 1600, h: 1000, enhance: true });
 });
 
-test("要缩小（窗口刚变小、新尺寸的画面还没到）：交给浏览器，不增强", () => {
-  assert.deepEqual(renderPlan(1920, 1080, { w: 1600, h: 900 }, "high"), { w: 1920, h: 1080, enhance: false });
+test("要缩小（如 4K 适应窗口）：canvas 也是显示的大小，走显卡降采样与锐化", () => {
+  assert.deepEqual(renderPlan(3840, 2160, { w: 1600, h: 900 }, "high"), { w: 1600, h: 900, enhance: true });
+  assert.deepEqual(renderPlan(1920, 1080, { w: 1600, h: 900 }, "high"), { w: 1600, h: 900, enhance: true });
   assert.deepEqual(renderPlan(0, 0, { w: 1600, h: 900 }, "high"), { w: 0, h: 0, enhance: false });
 });
 

@@ -13,6 +13,23 @@
 export const MIN_VIEW_SHORT = 360;
 /** 画面比显示区域小、但放大比例不到这个值时按 1:1 显示（留一点黑边），不做接近 1 的放大 */
 export const SNAP = 1.04;
+export const KEEP_RESOLUTION_KEY = "airhand.keepResolution";
+
+/** 读取“适应时不降分辨率”设置（默认关闭） */
+export function loadKeepResolution(storage: Pick<Storage, "getItem"> | undefined = globalThis.localStorage): boolean {
+  try {
+    return storage?.getItem(KEEP_RESOLUTION_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** 初始“适应时不降分辨率”：桌面版优先读取由 Rust 注入的 config.toml 设置，否则回退到 localStorage */
+export function initialKeepResolution(): boolean {
+  const injected = (globalThis as { __AIRHAND_KEEP_RESOLUTION__?: unknown }).__AIRHAND_KEEP_RESOLUTION__;
+  if (typeof injected === "boolean") return injected;
+  return loadKeepResolution();
+}
 
 // 与被控端 encoder::target_size 相同：硬件编码器普遍支持的最大分辨率
 const MAX_LONG = 3840;

@@ -153,6 +153,22 @@ test("按显示区域请求分辨率：空闲时马上发，连续变化时停�
   s.viewAt = -Infinity;
   s.updateView();
   assert.deepEqual(views().at(-1), [{ display: 0, maxShort: 0 }]);
+
+  // 适应窗口 + 开启“适应时不降分辨率”：正在查看时不限制窗口上限；切到缩略图（!interactive）时仍按缩略图请求
+  s.scaleMode = "fit";
+  s.displays = [{ index: 0, name: "A", width: 3840, height: 2160 }];
+  s.viewport = { w: 1600, h: 900 };
+  h.store.keepResolution = true;
+  s.refreshView();
+  assert.deepEqual(views().at(-1), [{ display: 0, maxShort: 0 }]);
+  s.interactive = false;
+  s.viewAt = -Infinity;
+  s.updateView();
+  assert.deepEqual(views().at(-1), [{ display: 0, maxShort: 900 }]);
+  h.store.keepResolution = false;
+  s.interactive = true;
+  s.refreshView();
+  assert.deepEqual(views().at(-1), [{ display: 0, maxShort: 900 }]);
 });
 
 test("多屏：同时看所有显示器时每一路按它在拼好的画面里的大小要分辨率，选了的那个在第 0 路；切换马上发", () => {
@@ -244,6 +260,15 @@ test("弹出窗口：一个显示器放到单独的窗口里，主窗口拼剩�
   // 主窗口里的鼠标只会落在 A 上；弹出窗口里的是 B 那一路
   assert.deepEqual(plain(s.locate(1900, 1000)), { x: 1900 / 1920, y: 1000 / 1080, stream: 0 });
   assert.equal(s.locatePopout(p, 10, 10).stream, 1);
+
+  // 开启“适应时不降分辨率”且主窗口切走（!interactive）时：主窗口按缩略图请求，弹出窗口仍保持不压低上限
+  p.viewport = { w: 1280, h: 720 };
+  h.store.keepResolution = true;
+  s.interactive = false;
+  s.refreshView();
+  assert.deepEqual(views().at(-1), [{ display: 0, maxShort: 1080 }, { display: 1, maxShort: 0 }]);
+  h.store.keepResolution = false;
+  s.interactive = true;
 
   // 用户关掉了弹出窗口：B 放回主窗口（又换一个 canvas），和之前一样拼在一起
   p.close();

@@ -5,6 +5,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { api, type AppInfo, type Codec, type LogLevel, type Problem, type QualitySettings, type SavedDevice, type ServerState } from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_KEY, type EnhanceLevel, initialEnhance } from "./enhance";
+import { KEEP_RESOLUTION_KEY, initialKeepResolution } from "./fit";
 import { syncPopoutThemes } from "./popout";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import type { RemoteSession } from "./session";
@@ -74,6 +75,8 @@ interface State {
   immersive: boolean;
   /** 画面增强（所有会话通用，见 enhance.ts） */
   enhance: EnhanceLevel;
+  /** 适应窗口时不按窗口大小压低对方分辨率，按画质面板选择的分辨率传输（所有会话通用） */
+  keepResolution: boolean;
   /**
    * 对方把光标画进了画面里时（拖动、缩放窗口等）也显示本机的光标：跟手，只是和画面里的那个一起有两个。
    * 关掉时只看画面里的。所有会话通用，默认打开（见 session.ts 的 applyCursor）
@@ -131,6 +134,7 @@ let state: State = {
   decoders: ["h264"],
   immersive: false,
   enhance: initialEnhance(),
+  keepResolution: initialKeepResolution(),
   localCursor: loadLocalCursor(),
   theme: theme0,
 };
@@ -225,6 +229,14 @@ export const store = {
     void api.setEnhance(enhance);
     set({ enhance });
     for (const s of state.sessions) s.refreshLayout();
+  },
+  /** 适应窗口时不降分辨率：桌面版写进 config.toml，网页版记在 localStorage；所有会话马上按新策略重发 view 请求 */
+  setKeepResolution: (keepResolution: boolean) => {
+    if (keepResolution === state.keepResolution) return;
+    saveLocal(KEEP_RESOLUTION_KEY, keepResolution ? "1" : "0");
+    void api.setKeepResolution(keepResolution);
+    set({ keepResolution });
+    for (const s of state.sessions) s.refreshView();
   },
   /** 画面里有光标时显不显示本机的光标：记下来，所有会话马上换指针 */
   setLocalCursor: (localCursor: boolean) => {

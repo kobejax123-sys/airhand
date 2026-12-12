@@ -103,6 +103,10 @@ class DesktopConsole extends ConsoleLink implements Backend {
     return invoke<void>("set_enhance", { enhance });
   }
 
+  setKeepResolution(on: boolean) {
+    return invoke<void>("set_keep_resolution", { on });
+  }
+
   setLogging(on: boolean) {
     return invoke<void>("set_logging", { on });
   }

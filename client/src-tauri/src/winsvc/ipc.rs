@@ -107,6 +107,10 @@ pub enum ToAgent {
     SetEnhance {
         enhance: crate::config::Enhance,
     },
+    /// 控制台选的"适应时不降分辨率"：写进 config.toml
+    SetKeepResolution {
+        on: bool,
+    },
     /// 托盘菜单里的"结束远程后锁屏"（见 `crate::host::ending`）：写进 config.toml，马上生效
     SetLockOnEnd {
         on: bool,
@@ -329,6 +333,15 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 Err(e) => warn!("can't save image enhance: {e}"),
             }
         }
+        ToAgent::SetKeepResolution { on } => {
+            let r =
+                tokio::task::spawn_blocking(move || crate::config::save_keep_resolution(on)).await;
+            match r {
+                Ok(Ok(())) => info!(on, "keep resolution saved"),
+                Ok(Err(e)) => warn!("can't save keep resolution: {e:#}"),
+                Err(e) => warn!("can't save keep resolution: {e}"),
+            }
+        }
         ToAgent::SetLockOnEnd { on } => {
             let hub = hub.clone();
             let _ =
@@ -435,6 +448,7 @@ struct PendingPrefs {
     lang: Option<ToAgent>,
     theme: Option<ToAgent>,
     enhance: Option<ToAgent>,
+    keep_resolution: Option<ToAgent>,
     logging: Option<ToAgent>,
     log_level: Option<ToAgent>,
 }
@@ -445,6 +459,7 @@ impl PendingPrefs {
             self.lang.take(),
             self.theme.take(),
             self.enhance.take(),
+            self.keep_resolution.take(),
             self.logging.take(),
             self.log_level.take(),
         ]
@@ -490,6 +505,7 @@ async fn run(
                 ToAgent::SetLanguage { .. } => pending.lang = Some(msg),
                 ToAgent::SetTheme { .. } => pending.theme = Some(msg),
                 ToAgent::SetEnhance { .. } => pending.enhance = Some(msg),
+                ToAgent::SetKeepResolution { .. } => pending.keep_resolution = Some(msg),
                 ToAgent::SetLogging { .. } => pending.logging = Some(msg),
                 ToAgent::SetLogLevel { .. } => pending.log_level = Some(msg),
                 _ => {}

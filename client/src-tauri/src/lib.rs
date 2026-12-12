@@ -300,10 +300,11 @@ fn open_console(app: &AppHandle) {
             .title(console_title())
             // 首屏就用当前语言、主题和画面增强（避免白/黑主题开窗闪屏）
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_ENHANCE__ = {:?};",
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_ENHANCE__ = {:?}; window.__AIRHAND_KEEP_RESOLUTION__ = {};",
                 i18n::current().code(),
                 theme.code(),
                 enhance.code(),
+                current_keep_resolution(),
             ))
             .inner_size(1360.0, 860.0)
             .min_inner_size(820.0, 560.0)
@@ -434,6 +435,7 @@ fn emit_drag_drop(window: &Window, ev: &DragDropEvent) {
 
 static CURRENT_THEME: AtomicU8 = AtomicU8::new(0);
 static CURRENT_ENHANCE: AtomicU8 = AtomicU8::new(0);
+static CURRENT_KEEP_RESOLUTION: AtomicU8 = AtomicU8::new(0);
 
 fn current_theme() -> config::Theme {
     match CURRENT_THEME.load(Ordering::Relaxed) {
@@ -464,10 +466,28 @@ fn current_enhance() -> config::Enhance {
     }
 }
 
+fn current_keep_resolution() -> bool {
+    match CURRENT_KEEP_RESOLUTION.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let on = config::settings().keep_resolution;
+            let _ = CURRENT_KEEP_RESOLUTION.compare_exchange(
+                0,
+                if on { 2 } else { 1 },
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+            on
+        }
+    }
+}
+
 enum PrefChange {
     Lang(Lang),
     Theme(config::Theme),
     Enhance(config::Enhance),
+    KeepResolution(bool),
     Logging(bool),
     LogLevel(config::LogLevel),
 }
@@ -481,6 +501,7 @@ fn save_pref(state: &AppState, pref: PrefChange) {
                 PrefChange::Lang(lang) => winsvc::ipc::ToAgent::SetLanguage { lang },
                 PrefChange::Theme(theme) => winsvc::ipc::ToAgent::SetTheme { theme },
                 PrefChange::Enhance(enhance) => winsvc::ipc::ToAgent::SetEnhance { enhance },
+                PrefChange::KeepResolution(on) => winsvc::ipc::ToAgent::SetKeepResolution { on },
                 PrefChange::Logging(on) => winsvc::ipc::ToAgent::SetLogging { on },
                 PrefChange::LogLevel(level) => winsvc::ipc::ToAgent::SetLogLevel { level },
             });
@@ -494,6 +515,9 @@ fn save_pref(state: &AppState, pref: PrefChange) {
             PrefChange::Lang(lang) => ("the UI language", config::save_language(lang)),
             PrefChange::Theme(theme) => ("the UI theme", config::save_theme(theme)),
             PrefChange::Enhance(enhance) => ("image enhance", config::save_enhance(enhance)),
+            PrefChange::KeepResolution(on) => {
+                ("keep resolution", config::save_keep_resolution(on))
+            }
             PrefChange::Logging(on) => ("file logging", config::save_logging(on)),
             PrefChange::LogLevel(level) => ("the log level", config::save_log_level(level)),
         };
@@ -932,6 +956,13 @@ fn set_enhance(state: tauri::State<'_, AppState>, enhance: config::Enhance) {
     save_pref(&state, PrefChange::Enhance(enhance));
 }
 
+/// 控制台切换"适应时不降分辨率"
+#[tauri::command]
+fn set_keep_resolution(state: tauri::State<'_, AppState>, on: bool) {
+    CURRENT_KEEP_RESOLUTION.store(if on { 2 } else { 1 }, Ordering::Relaxed);
+    save_pref(&state, PrefChange::KeepResolution(on));
+}
+
 /// 控制台切换"保存运行日志"总开关
 #[tauri::command]
 fn set_logging(app: AppHandle, on: bool) {
@@ -1143,6 +1174,7 @@ pub fn run() {
             set_language,
             set_theme,
             set_enhance,
+            set_keep_resolution,
             set_logging,
             set_log_level,
             clear_logs,

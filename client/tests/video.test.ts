@@ -115,12 +115,13 @@ test("画面增强：canvas 变成显示的大小、用最后一帧马上重画�
     assert.deepEqual([canvas.width, canvas.height], [2560, 1440]);
     assert.deepEqual(draws.at(-1)!.slice(1), [0, 0, 2560, 1440, "high"]);
 
-    // 要缩小：交给浏览器
+    // 要缩小：同样走增强并输出显示的大小（增强不了时才回退浏览器缩放）
     enhanceWorks = true;
     const calls = enhanced.length;
     player.setLayout({ w: 1000, h: 600 }, "high");
-    assert.equal(enhanced.length, calls);
-    assert.deepEqual([canvas.width, canvas.height], [1280, 720]);
+    assert.equal(enhanced.length, calls + 1);
+    assert.deepEqual(enhanced.at(-1), [3, 1000, 562, "high"]);
+    assert.deepEqual([canvas.width, canvas.height], [1000, 562]);
 
     // 关掉：回到画面的大小
     player.setLayout(null, "off");

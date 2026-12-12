@@ -222,6 +222,8 @@ pub struct Settings {
     pub theme: Option<Theme>,
     /// 控制台画面增强（`enhance`）：`None`：没选过，默认关闭
     pub enhance: Option<Enhance>,
+    /// 适应窗口时不降分辨率（`keep_resolution`，默认关闭）：在画质面板里切换时写入（[`save_keep_resolution`]）
+    pub keep_resolution: bool,
     /// 允许控制端打开防窥模式（`privacy_mode`，Windows 装了虚拟显示器驱动时、macOS 有"辅助功能"权限时有用，
     /// 见 `host::virtual_display`）。
     /// 模板里没有它：要禁止时手动写上 `privacy_mode = false`
@@ -254,6 +256,7 @@ impl Default for Settings {
             language: None,
             theme: None,
             enhance: None,
+            keep_resolution: false,
             privacy_mode: true,
             lock_on_end: true,
             prevent_sleep: false,
@@ -406,6 +409,9 @@ fn parse(text: &str) -> Result<Settings> {
         if s.enhance.is_none() {
             warn!("config.toml: unknown enhance {v:?}, using default off");
         }
+    }
+    if let Some(v) = doc.get("keep_resolution").and_then(|v| v.as_bool()) {
+        s.keep_resolution = v;
     }
     if let Some(t) = doc.get("code").and_then(|v| v.as_table_like()) {
         let code = t.get("code").and_then(|v| v.as_integer());
@@ -876,6 +882,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     {
         put_enhance(&mut doc, enhance);
     }
+    if let Some(on) = old.get("keep_resolution").and_then(Item::as_bool) {
+        put_keep_resolution(&mut doc, on);
+    }
     if let Some(on) = old.get("lock_on_end").and_then(Item::as_bool) {
         put_lock_on_end(&mut doc, on);
     }
@@ -1169,6 +1178,24 @@ fn put_enhance(doc: &mut DocumentMut, enhance: Enhance) {
     );
 }
 
+/// 保存"适应时不降分辨率"开关（画质面板里切换的）
+pub fn save_keep_resolution(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_keep_resolution(doc, on);
+        Ok(())
+    })
+}
+
+/// 写入 `keep_resolution`（模板里没有：默认关闭。加上时带一段说明）
+fn put_keep_resolution(doc: &mut DocumentMut, on: bool) {
+    put_setting(
+        doc,
+        "keep_resolution",
+        toml_edit::value(on),
+        keep_resolution_note,
+    );
+}
+
 /// 保存"结束远程后锁屏"（托盘菜单里切换的）
 pub fn save_lock_on_end(on: bool) -> Result<()> {
     edit(|doc| {
@@ -1313,6 +1340,14 @@ fn enhance_note() -> String {
     tr!(
         "# 画面增强：\"off\"（关）、\"low\"（弱）、\"medium\"（中）或 \"high\"（强），在画质面板里切换时记下\n",
         "# Image enhancement: \"off\", \"low\", \"medium\" or \"high\", saved when you switch it in the quality panel\n"
+    )
+}
+
+/// `keep_resolution` 前面的说明
+fn keep_resolution_note() -> String {
+    tr!(
+        "# 适应时不降分辨率：在画质面板里切换时记下\n",
+        "# Keep resolution when fitting: saved when you toggle it in the quality panel\n"
     )
 }
 
@@ -2188,6 +2223,25 @@ mod tests {
         assert_eq!(reread.enhance, Some(Enhance::High));
         assert_eq!(again.matches("theme = ").count(), 1);
         assert_eq!(again.matches("enhance = ").count(), 1);
+    }
+
+    #[test]
+    fn keep_resolution_is_saved() {
+        let mut doc: DocumentMut = template().parse().unwrap();
+        assert!(!parse(&doc.to_string()).unwrap().keep_resolution);
+        put_keep_resolution(&mut doc, true);
+        let text = doc.to_string();
+        assert!(parse(&text).unwrap().keep_resolution);
+
+        put_keep_resolution(&mut doc, false);
+        let updated = doc.to_string();
+        assert_eq!(updated.matches("keep_resolution = ").count(), 1);
+        assert!(!parse(&updated).unwrap().keep_resolution);
+
+        put_keep_resolution(&mut doc, true);
+        let again = regenerate(Some(&doc.to_string())).unwrap().to_string();
+        assert!(parse(&again).unwrap().keep_resolution);
+        assert_eq!(again.matches("keep_resolution = ").count(), 1);
     }
 
     /// 我的设备写在 [code] 后面，带一段说明；再次保存时整个换掉，说明只有一份；删光了就没有 [[device]]

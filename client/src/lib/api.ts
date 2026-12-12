@@ -455,6 +455,8 @@ export interface Backend {
   setTheme(theme: Theme): Promise<void>;
   /** 保存控制台画面增强档位（桌面版写进 config.toml） */
   setEnhance(enhance: EnhanceLevel): Promise<void>;
+  /** 保存“适应时不降分辨率”开关（桌面版写进 config.toml） */
+  setKeepResolution(on: boolean): Promise<void>;
   /** 切换是否把运行日志写入本地文件（仅桌面版） */
   setLogging(on: boolean): Promise<void>;
   /** 切换运行日志等级（仅桌面版，热生效） */

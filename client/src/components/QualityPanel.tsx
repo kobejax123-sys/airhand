@@ -53,9 +53,11 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
   useSession(s);
   const decoders = useStore((st) => st.decoders);
   const enhance = useStore((st) => st.enhance);
+  const keepResolution = useStore((st) => st.keepResolution);
   const [draftKbps, setDraftKbps] = useState(s.settings.bitrateKbps);
   const timer = useRef<number | undefined>(undefined);
   const adaptiveId = useId();
+  const keepResId = useId();
   const cur = s.settings;
   const preset = matchPreset(cur);
 
@@ -162,6 +164,14 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
           {/* 本机显示的偏好，不发给对方；所有连接通用（见 store.ts） */}
           <div className="qp-section">{t("quality.local")}</div>
+          <Label text={t("quality.keepResolution")} hint={t("quality.keepResolutionHint")} htmlFor={keepResId} />
+          <input
+            id={keepResId}
+            type="checkbox"
+            className="switch"
+            checked={keepResolution}
+            onChange={(e) => store.setKeepResolution(e.target.checked)}
+          />
           <Label text={t("quality.enhance")} hint={t("quality.enhance.hint")} />
           <div className="segmented">
             {ENHANCE_LEVELS.map((l) => (
