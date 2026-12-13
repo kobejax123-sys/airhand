@@ -27,6 +27,7 @@ function fileError(e: unknown): FileError {
   return typeof e === "string" && (FILE_ERRORS as string[]).includes(e) ? (e as FileError) : "io";
 }
 import type { AvSyncStats } from "./avsync";
+import type { PlaybackStats } from "./video";
 import type { FromWorker, ToWorker } from "./console-worker";
 import type { Area, EnhanceLevel } from "./enhance";
 import ConsoleWorker from "./console-worker?worker";
@@ -49,7 +50,7 @@ export interface ViewOutput {
   /** 解出了画面（之前的解码问题没了 / 首帧已画上画布） */
   recovered(info?: DecodedFrameInfo): void;
   /** 约每秒一次：平均解码耗时、音画同步 */
-  stats(decodeMs: number, sync: AvSyncStats): void;
+  stats(decodeMs: number, sync: AvSyncStats, playback: PlaybackStats[]): void;
 }
 
 /** 主线程对一个会话的画面（在 Worker 里）的操作 */
@@ -283,7 +284,7 @@ export class ConsoleLink {
         );
         return;
       case "stats":
-        this.views.get(m.id)?.stats(m.decodeMs, m.sync);
+        this.views.get(m.id)?.stats(m.decodeMs, m.sync, m.playback);
         return;
       case "fileData": {
         const r = this.reads.get(m.req);

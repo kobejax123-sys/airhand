@@ -55,11 +55,15 @@ test("连接：先把 ch 绑到画面上再发 connect，回复之后告诉 Work
   const canvas = { transferControlToOffscreen: () => ({ offscreen: true }) };
   const view = h.link.view(canvas, {
     size: (stream: number, w: number, hh: number) => out.push(["size", stream, w, hh]),
-    cursor: () => {}, undecodable: () => {}, recovered: () => {}, stats: () => {},
+    cursor: () => {}, undecodable: () => {}, recovered: () => {},
+    stats: (_ms: number, _sync: unknown, playback: unknown) => out.push(playback),
   });
   assert.deepEqual(plain(h.posted.at(-1)), { t: "view", id: view.id, canvas: { offscreen: true } });
   h.fromWorker({ t: "size", id: view.id, stream: 0, w: 1920, h: 1080 });
   assert.deepEqual(out, [["size", 0, 1920, 1080]]);
+  const playback = [{ drawFps: 58, queueDepth: 1, skippedDraws: 2, recoveryMs: 43 }];
+  h.fromWorker({ t: "stats", id: view.id, decodeMs: 4, sync: {}, playback });
+  assert.deepEqual(out.pop(), playback);
   view.setLayout(0, { w: 1600, h: 900 }, "low");
   assert.deepEqual(plain(h.posted.at(-1)), { t: "layout", id: view.id, stream: 0, area: { w: 1600, h: 900 }, enhance: "low" });
   // 多屏：另一路画面的 canvas 也交给 Worker
@@ -299,9 +303,11 @@ test("Worker：关键帧不管是解码出错要的还是主线程要的，都�
   decoder();
   w.toWorker({ t: "keyframe", id: 1 });
   assert.equal(sent().length, 1);
-  await new Promise((r) => setTimeout(r, 520));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(sent().length, 2, "等不到关键帧时补一次");
   decoder();
   assert.equal(sent().length, 2);
+  w.toWorker({ t: "drop", id: 1 });
 });
 
 test("Worker：显示方式交给画面；报给主线程的是画面的大小；画面不要了连最后一帧也放掉", () => {
@@ -354,7 +360,10 @@ test("Worker：多屏时每一路画面一个解码器，按包头里的第几�
   assert.deepEqual(sent(), [{ cmd: "keyframe", sid: 5, stream: 1 }, { cmd: "keyframe", sid: 5 }]);
   second.options.requestKeyframe();
   assert.equal(sent().length, 2);
+  ws.onmessage({ data: on(0, 4) });
+  ws.onmessage({ data: on(1, 8) });
   await new Promise((r) => setTimeout(r, 520));
+  assert.equal(sent().length, 2, "两路关键帧都到了，取消重试");
   w.toWorker({ t: "keyframe", id: 1 });
   assert.deepEqual(sent().slice(2), [{ cmd: "keyframe", sid: 5 }, { cmd: "keyframe", sid: 5, stream: 1 }]);
   // 新的连接：每一路都从头开始

@@ -47,6 +47,7 @@ import { MicCapture, type MicError } from "./mic";
 import { ConnectionAttempt } from "./connection-attempt";
 import { RemoteInput } from "./input";
 import type { AvSyncStats } from "./avsync";
+import type { PlaybackStats } from "./video";
 import { bestCodec, codecUsable } from "./codec";
 import type { DecodedFrameInfo, MediaView } from "./console";
 import { RECOVERS, type SessionNotice } from "./messages";
@@ -62,6 +63,8 @@ export type SessionState = "connecting" | "live" | "reconnecting" | "waiting" | 
 export type ScaleMode = "fit" | "native";
 
 export interface Stats {
+  /** 各路画布的绘制统计，按画面编号索引 */
+  playback: PlaybackStats[];
   fps: number;
   kbps: number;
   rttMs: number | null;
@@ -136,7 +139,7 @@ export class RemoteSession {
   /** 对方支持的系统操作（手机的返回、主页……）；电脑为空 */
   hostActions: SystemAction[] = [];
   encoder: EncoderState | null = null;
-  stats: Stats = { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, direct: false };
+  stats: Stats = { playback: [], fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, direct: false };
   /** 本次连上的时刻（performance.now()，未处于已连接状态时为 null） */
   connectedAt: number | null = null;
   /** 画面上方的提示（显示时才变成文字，见 messages.ts） */
@@ -350,7 +353,8 @@ export class RemoteSession {
         }
         if (changed) this.emit();
       },
-      stats: (decodeMs, sync) => {
+      stats: (decodeMs, sync, playback) => {
+        this.stats.playback = playback;
         this.decodeMs = decodeMs;
         this.videoSync = sync;
         const now = performance.now();
@@ -446,6 +450,7 @@ export class RemoteSession {
     };
     this.hostPlatform = null;
     this.hasFrame = false;
+    this.stats.playback = [];
     this.loggedCodec = null;
     this.pendingDecodeLog = null;
     this.lastDecodeLogAt = 0;
@@ -707,6 +712,7 @@ export class RemoteSession {
         break;
       case "stats":
         this.stats = {
+          playback: this.stats.playback,
           fps: ev.fps,
           kbps: ev.kbps,
           rttMs: ev.rttMs,

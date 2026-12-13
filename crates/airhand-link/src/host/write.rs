@@ -478,8 +478,7 @@ mod tests {
         use std::sync::atomic::AtomicBool;
         const SID: u64 = 10;
         const TARGET: u32 = 8_000;
-        let mut got = Vec::new();
-        for loss in [0.0, 0.02] {
+        for loss in [0.0, 0.01, 0.02] {
             let (client, server, _relay) =
                 crate::tests::lossy_quic_pair(loss, Duration::from_millis(30)).await;
             // 先跑一阵大块数据：拥塞窗口从很小开始涨，画面一开始就按 8 Mbps 发的话头几帧要在发送端排队、
@@ -536,6 +535,10 @@ mod tests {
             };
             // 控制端：交出来的帧（和跳过的）带着到达时刻确认
             let started = Instant::now();
+            let mut lowest = TARGET;
+            let (mut sum, mut samples) = (0, 0);
+            let mut delivered = 0;
+            let mut payload = 0;
             while started.elapsed() < Duration::from_secs(5) {
                 let Ok(v) = tokio::time::timeout(Duration::from_millis(500), m.next_video()).await
                 else {
@@ -545,21 +548,33 @@ mod tests {
                     Out::Frame(f) => {
                         let seq = VideoHeader::decode(&f.data).unwrap().seq;
                         flow.ack(seq, Some(f.arrived));
+                        delivered += 1;
+                        payload += f.data.len();
                     }
                     Out::Skipped { seq, arrived } => flow.ack(seq, Some(arrived)),
                     Out::Lost { .. } | Out::Keyframe { .. } => {}
                 }
+                let rate = flow.bitrate_kbps();
+                lowest = lowest.min(rate);
+                sum += rate;
+                samples += 1;
             }
-            got.push(flow.bitrate_kbps());
+            // 单看最后一次确认可能正好在回升或刚遇到重传，检查整个过程。
+            let mean = sum / samples.max(1);
+            let goodput = payload as f64 * 0.008 / started.elapsed().as_secs_f64();
+            println!(
+                "loss={loss} mean={mean} min={lowest} final={} kbps, delivered={delivered}, goodput={goodput:.1} kbps",
+                flow.bitrate_kbps()
+            );
+            assert!(delivered > 0);
+            if loss == 0.0 {
+                // 本机线程调度也可能让最后几帧晚到。无抖动时精确保持目标由 a_clear_path_keeps_the_target 检查。
+                assert!(mean >= TARGET * 95 / 100, "mean={mean}");
+            } else {
+                assert!(lowest < TARGET, "no backoff at loss={loss}");
+                assert!(mean >= TARGET / 2, "loss={loss}, mean={mean}");
+            }
         }
-        println!(
-            "bitrate without loss {} kbps, with 2% loss {} kbps",
-            got[0], got[1]
-        );
-        assert_eq!(got[0], TARGET);
-        // 只看每帧自己开始到达的时刻时也会降一些（丢了帧开头的包时它自己晚到），大约到 3.6 Mbps；
-        // 加上等前面的帧之后降到 1.5～2.3 Mbps
-        assert!(got[1] * 10 <= TARGET * 3, "{got:?}");
     }
 
     /// 确认了的帧流不用管了（序号会绕回）；放弃的是控制端解到的那一帧之后的

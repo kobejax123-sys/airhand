@@ -13,7 +13,7 @@ import { AvSync, type AvSyncStats } from "./avsync";
 import type { Area, EnhanceLevel } from "./enhance";
 import * as media from "./media";
 import { MicEncoder } from "./mic-encoder";
-import { VideoPlayer } from "./video";
+import { VideoPlayer, type PlaybackStats } from "./video";
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -66,7 +66,7 @@ export type FromWorker =
   | { t: "undecodable"; id: number; codec: Codec }
   | { t: "recovered"; id: number; codec?: Codec; decodeMs?: number; width?: number; height?: number }
   /** 约每秒一次：平均解码耗时（最慢的一路）、音画同步 */
-  | { t: "stats"; id: number; decodeMs: number; sync: AvSyncStats }
+  | { t: "stats"; id: number; decodeMs: number; sync: AvSyncStats; playback: PlaybackStats[] }
   /** 被控端复制的文件的一块（回答 remoteRead 的 req）：err 是 FileError 的编号，0xffffffff 是没有错误 */
   | { t: "fileData"; req: number; err: number; data: Uint8Array }
   /** 回答 capture 的 req：当前画面（还没有解出过任何一帧时是 null） */
@@ -79,8 +79,6 @@ const FILE_CHANNEL = 0xffffffff;
 const MAX_BUFFERED = 2 * 1024 * 1024;
 /** 剪贴板里的文件的内容（每块最多 1 MiB）：排着的超过这么多就等一会儿再发，加上这一块也到不了 MAX_BUFFERED */
 const MAX_BUFFERED_FILES = 512 * 1024;
-/** 同一个画面两次要关键帧至少隔这么久（解码出错时这里自己要的、主线程要的都算） */
-const KEYFRAME_GAP_MS = 500;
 const STATS_MS = 1000;
 
 /** 会话的一次连接 */
@@ -105,11 +103,54 @@ function acksOf(chan: Chan, stream: number): AckCoalescer {
   return a;
 }
 
+/** 同一路只留一个请求。首个请求丢失时补一次，持续缺帧时最多每 500 ms 再请求一次。 */
+class KeyframeRequests {
+  private timer?: ReturnType<typeof setTimeout>;
+  private next = 0;
+  private retry = false;
+  private readonly send: () => boolean;
+
+  constructor(send: () => boolean) { this.send = send; }
+
+  request() {
+    if (this.timer !== undefined) return;
+    const now = performance.now();
+    if (now < this.next) {
+      this.schedule(this.next - now);
+      return;
+    }
+    if (!this.send()) return;
+    this.next = now + 500;
+    if (!this.retry) {
+      this.retry = true;
+      this.schedule(250);
+    }
+  }
+
+  private schedule(ms: number) {
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.send();
+      this.next = performance.now() + 500;
+    }, ms);
+  }
+
+  received() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.retry = false;
+  }
+
+  reset() {
+    this.received();
+    this.next = 0;
+  }
+}
+
 /** 一路画面：canvas 和它的解码器 */
 interface Screen {
   video: VideoPlayer;
-  /** 上次请被控端给这一路编关键帧的时刻 */
-  keyAt: number;
+  keys: KeyframeRequests;
   /** 这次连接收到过这一路的画面（只看一个显示器时别的路的 canvas 闲着，不用替它们要关键帧） */
   seen: boolean;
 }
@@ -136,23 +177,31 @@ class View {
 
   /** 第 stream 路画面画在 canvas 上 */
   addCanvas(stream: number, canvas: OffscreenCanvas) {
+    this.screens.get(stream)?.keys.reset();
     this.screens.get(stream)?.video.dispose();
+    const keys = new KeyframeRequests(() => {
+      const sid = this.chan?.sid;
+      if (sid == null) return false;
+      send(JSON.stringify(stream === 0 ? { cmd: "keyframe", sid } : { cmd: "keyframe", sid, stream }));
+      return true;
+    });
     const id = this.id;
     const video = new VideoPlayer({
       canvas,
       ctx: canvas.getContext("2d", { alpha: false, desynchronized: true })!,
       sync: this.sync,
-      requestKeyframe: () => this.requestKeyframe(stream),
+      requestKeyframe: () => keys.request(),
       unsupported: (codec) => post({ t: "undecodable", id, codec }),
       recovered: (info) => post({ t: "recovered", id, ...info }),
       resized: (w, h) => post({ t: "size", id, stream, w, h }),
     });
-    this.screens.set(stream, { video, keyAt: -Infinity, seen: false });
+    this.screens.set(stream, { video, keys, seen: false });
   }
 
   /** 新的连接：解码器、缓冲、音画同步的测量都从头开始 */
   reset() {
     for (const s of this.screens.values()) {
+      s.keys.reset();
       s.video.reset();
       s.seen = false;
     }
@@ -164,16 +213,6 @@ class View {
   updateSync() {
     const extra = this.sync.update(performance.now());
     if (extra !== null) this.audio.setExtraDelay(extra);
-  }
-
-  /** 请被控端给第 stream 路编一个关键帧：所有的请求都经过这里限流（每一路各算各的）；还没连上（不知道 sid）时不要 */
-  requestKeyframe(stream: number) {
-    const sid = this.chan?.sid;
-    const screen = this.screens.get(stream);
-    const now = performance.now();
-    if (sid == null || !screen || now - screen.keyAt < KEYFRAME_GAP_MS) return;
-    screen.keyAt = now;
-    send(JSON.stringify(stream === 0 ? { cmd: "keyframe", sid } : { cmd: "keyframe", sid, stream }));
   }
 
   /** 解码最慢的一路的平均耗时 */
@@ -268,6 +307,7 @@ function onBinary(buf: ArrayBuffer) {
       const screen = view.screens.get(stream);
       if (h && screen) {
         screen.seen = true;
+        if (h.key) screen.keys.received();
         screen.video.push(h, media.payload(pkt, dv));
       }
       break;
@@ -305,7 +345,10 @@ function unbind(ch: number) {
   for (const a of chan.acks.values()) a.dispose();
   if (chan.view.chan === chan) {
     chan.view.chan = null;
-    for (const s of chan.view.screens.values()) s.video.reset();
+    for (const s of chan.view.screens.values()) {
+      s.keys.reset();
+      s.video.reset();
+    }
   }
 }
 
@@ -382,7 +425,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
       view.updateSync();
       return;
     case "keyframe":
-      for (const [stream, s] of view.screens) if (stream === 0 || s.seen) view.requestKeyframe(stream);
+      for (const [stream, s] of view.screens) if (stream === 0 || s.seen) s.keys.request();
       return;
     case "layout":
       view.screens.get(m.stream)?.video.setLayout(m.area, m.enhance);
@@ -392,6 +435,9 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
 
 setInterval(() => {
   for (const v of views.values()) {
-    if (v.chan) post({ t: "stats", id: v.id, decodeMs: v.decodeMs, sync: v.sync.stats() });
+    if (!v.chan) continue;
+    const playback: PlaybackStats[] = [];
+    for (const [stream, s] of v.screens) playback[stream] = s.video.stats();
+    post({ t: "stats", id: v.id, decodeMs: v.decodeMs, sync: v.sync.stats(), playback });
   }
 }, STATS_MS);

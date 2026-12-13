@@ -33,10 +33,26 @@ use super::pace::Pacer;
 
 /// 画面停下来之后，同一帧最多再编这么多次
 const REFINE_FRAMES: u8 = 8;
-/// 画面静止这么久之后才开始补：画面还在连续变化（打字、播放）时不和新画面抢编码器
-const REFINE_AFTER: Duration = Duration::from_millis(200);
-/// 补的这一帧不到这么大，说明已经没什么可补的了
-const REFINE_DONE_BYTES: usize = 512;
+/// 大幅变化后优先补细节。低帧率或小更新仍等 200 ms，避免和下一帧抢带宽。
+fn refine_delay(bytes: usize, kbps: u32, fps: u8) -> Duration {
+    let budget = airhand_link::flow::frame_bytes(kbps, fps);
+    let ms = if fps < 15 || bytes < budget / 2 {
+        200
+    } else if bytes < budget {
+        150
+    } else {
+        100
+    };
+    Duration::from_millis(ms)
+}
+
+/// 按像素数估计残差下限。极小帧立即停，接近下限时等连续两帧，仍在明显下降就继续。
+fn refined(width: u32, height: u32, previous: Option<usize>, bytes: usize) -> bool {
+    // 沿用 1080p 的 512 字节基准，小画面至少留出帧头和编码开销。
+    let limit = (width as usize * height as usize / (1920 * 1080 / 512)).clamp(192, 2048);
+    bytes < limit / 2
+        || previous.is_some_and(|prev| prev <= limit && bytes <= limit && bytes * 4 >= prev * 3)
+}
 
 pub struct Pipeline {
     ctrl: Arc<Ctrl>,
@@ -191,6 +207,72 @@ fn recreate_for_bitrate(hardware: bool, bitrate_changed: bool, dynamic_ok: bool)
     !dynamic_ok || (cfg!(windows) && hardware && bitrate_changed)
 }
 
+/// 只有自适应调码后连续两秒明显偏离才重建。排除关键帧、补画质和空闲时间。
+#[derive(Default)]
+struct BitrateWatch {
+    initial: u32,
+    highest: u32,
+    lowest: u32,
+    start: Option<Instant>,
+    bytes: usize,
+    frames: u32,
+    last_rebuild: Option<Instant>,
+}
+
+impl BitrateWatch {
+    fn opened(&mut self, kbps: u32) {
+        self.initial = kbps;
+        self.start = None;
+    }
+
+    fn check(&mut self, now: Instant, kbps: u32, accepted: bool, bytes: usize) -> bool {
+        if kbps == self.initial
+            || bytes == 0
+            || self
+                .last_rebuild
+                .is_some_and(|t| now.duration_since(t) < Duration::from_secs(10))
+        {
+            self.start = None;
+            return false;
+        }
+        let Some(start) = self.start else {
+            self.start = Some(now);
+            self.highest = kbps;
+            self.lowest = kbps;
+            self.bytes = 0;
+            self.frames = 0;
+            return false;
+        };
+        self.highest = self.highest.max(kbps);
+        self.lowest = self.lowest.min(kbps);
+        self.bytes += bytes;
+        self.frames += 1;
+        let elapsed = now.duration_since(start).as_secs_f64();
+        if elapsed < 2.0 {
+            return false;
+        }
+        self.start = None;
+        let actual = self.bytes as f64 / 125.0 / elapsed;
+        // 驱动也可能报告成功却仍按旧码率输出。升码时只处理明确拒绝且旧码率已用满的情况。
+        let over = self.highest < self.initial && actual > self.highest as f64 * 1.5;
+        let capped = !accepted
+            && self.lowest > self.initial
+            && actual >= self.initial as f64 * 0.8
+            && actual < self.lowest as f64 * 0.7;
+        if self.frames < 10 || !(over || capped) {
+            return false;
+        }
+        self.last_rebuild = Some(now);
+        warn!(
+            kbps,
+            actual_kbps = actual as u32,
+            accepted,
+            "encoder bitrate diverged, recreating encoder"
+        );
+        true
+    }
+}
+
 fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out: Outbox) {
     capture::raise_priority();
     let mut settings = *ctrl.settings.lock().unwrap();
@@ -199,6 +281,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
     let mut draw = settings.draw_cursor;
     let mut sub = capture::subscribe(screen, settings.fps, settings.max_short, draw);
     let mut enc: Option<Encoder> = None;
+    let mut bitrate_watch = BitrateWatch::default();
     // 硬件编码器连续失败时改用软件编码；GPU 零拷贝连续失败时硬件编码器改用内存里的画面
     let mut hw_failures = 0u32;
     let mut gpu_failures = 0u32;
@@ -214,6 +297,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
     // 补画质：还要补几次、最早什么时候补
     let mut refine_left = 0u8;
     let mut refine_due = Instant::now();
+    let mut previous_refine = None;
     info!(stream, screen, ?settings, "encoding pipeline started");
 
     // 控制通道的队列满了（网络跟不上）就等着，直到管线被停下
@@ -398,6 +482,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         let started = Instant::now();
         pacer.done(if fresh { frame.captured } else { started });
 
+        let kbps = ctrl.flow.bitrate_kbps();
         let mut force = ctrl.force_key.swap(false, Ordering::AcqRel);
         if !enc
             .as_ref()
@@ -406,13 +491,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             drop_encoder(&mut enc);
             let allow_hw = hw_failures < 3;
             let allow_gpu = gpu_failures < 2;
-            match Encoder::new(
-                &frame,
-                &settings,
-                ctrl.flow.bitrate_kbps(),
-                allow_hw,
-                allow_gpu,
-            ) {
+            match Encoder::new(&frame, &settings, kbps, allow_hw, allow_gpu) {
                 Ok(e) => {
                     if e.hw_fallback() {
                         hw_failures += 1;
@@ -434,6 +513,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                     if !send(&HostMsg::Encoder(info)) {
                         break;
                     }
+                    bitrate_watch.opened(kbps);
                     enc = Some(e);
                     force = true;
                 }
@@ -447,7 +527,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         }
         let e = enc.as_mut().unwrap();
         // 不自适应时就是画质设置里的码率；编码器自己会跳过没变的，自适应微调拒绝热更新时不触发重建震荡
-        let _ = e.set_bitrate(ctrl.flow.bitrate_kbps());
+        let accepted = e.set_bitrate(kbps);
         e.set_fps(settings.fps);
         // 参考帧：控制端等不到帧时从它有的长期参考帧恢复（做不到就编关键帧），平时隔一阵标一个长期参考帧
         let plan = ctrl.flow.plan(e.ltr_slots());
@@ -470,7 +550,8 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         // 新画面、关键帧之后从头开始补；补的帧本身只减次数
         if fresh || force {
             refine_left = REFINE_FRAMES;
-            refine_due = started + REFINE_AFTER;
+            previous_refine = None;
+            refine_due = started + Duration::from_millis(200);
         } else {
             refine_left = refine_left.saturating_sub(1);
         }
@@ -500,8 +581,13 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 }
                 let info = e.info();
                 let len = ef.data.len();
-                if !fresh && !force && len < REFINE_DONE_BYTES {
-                    refine_left = 0;
+                if fresh || force {
+                    refine_due = started + refine_delay(len, kbps, settings.fps);
+                } else {
+                    if refined(info.width, info.height, previous_refine, len) {
+                        refine_left = 0;
+                    }
+                    previous_refine = Some(len);
                 }
                 let header = VideoHeader {
                     seq,
@@ -519,6 +605,18 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 if !send_cancellable(&video, &ctrl.stop, packet) {
                     ctrl.flow.discard(seq);
                     break;
+                }
+                if settings.adaptive
+                    && info.hardware
+                    && bitrate_watch.check(
+                        started,
+                        kbps,
+                        accepted,
+                        if fresh && !ef.key { len } else { 0 },
+                    )
+                {
+                    drop_encoder(&mut enc);
+                    ctrl.force_key.store(true, Ordering::Release);
                 }
             }
             Ok(None) => {
@@ -548,6 +646,110 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sustained_bitrate_mismatch_rebuilds_with_cooldown() {
+        let mut watch = BitrateWatch::default();
+        let start = Instant::now();
+        let mut run = |second: u64, initial, target, accepted, actual| {
+            watch.opened(initial);
+            (0..=40u64).any(|i| {
+                watch.check(
+                    start + Duration::from_millis(second * 1000 + i * 50),
+                    target,
+                    accepted,
+                    airhand_link::flow::frame_bytes(actual, 20),
+                )
+            })
+        };
+        assert!(!run(0, 8000, 4000, true, 4000));
+        assert!(run(3, 8000, 4000, true, 8000));
+        assert!(!run(6, 4000, 2000, false, 4000));
+        assert!(!run(16, 4000, 8000, false, 500));
+        assert!(run(19, 4000, 8000, false, 4000));
+    }
+
+    #[test]
+    fn refine_wait_and_residuals_follow_frame_budget_and_area() {
+        for (bytes, ms) in [(2_000, 200), (6_250, 150), (14_000, 100)] {
+            assert_eq!(refine_delay(bytes, 6_000, 60).as_millis(), ms);
+        }
+        assert_eq!(refine_delay(200_000, 6_000, 5).as_millis(), 200);
+        assert!(!refined(1920, 1080, None, 400));
+        assert!(refined(1920, 1080, Some(415), 400));
+        assert!(!refined(1920, 1080, Some(500), 300));
+        assert!(!refined(1280, 720, Some(415), 400));
+        assert!(refined(3840, 2160, None, 400));
+    }
+
+    /// 手工生成彩色小字和单像素表格，比较真实编解码前后的亮度误差，不采屏。
+    #[test]
+    fn still_text_refinement_preserves_detail() {
+        use airhand_proto::session::Codec;
+        use openh264::{decoder::Decoder, formats::YUVSource};
+
+        let (w, h) = (640usize, 352usize);
+        let glyphs = [
+            [14, 17, 17, 31, 17, 17, 17], // A
+            [30, 17, 17, 30, 17, 17, 30], // B
+            [6, 8, 8, 16, 8, 8, 6],       // {
+            [0, 0, 31, 0, 31, 0, 0],      // =
+        ];
+        let mut pixels = Vec::new();
+        let mut reference = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let glyph = glyphs[(x / 8 + y / 12) % glyphs.len()];
+                let rgb: [u8; 3] = if x % 80 == 0 || y % 36 == 0 {
+                    [120, 120, 120]
+                } else if y % 12 < 7 && glyph[y % 12] & (1 << (x % 8)) != 0 {
+                    [[240, 240, 240], [80, 200, 255], [255, 145, 80]][(x / 32) % 3]
+                } else {
+                    [28, 30, 36]
+                };
+                let [r, g, b] = rgb;
+                pixels.extend_from_slice(&[b, g, r, 255]);
+                let luma = 0.2126 * r as f64 + 0.7152 * g as f64 + 0.0722 * b as f64;
+                reference.push((16.0 + luma * 219.0 / 255.0).round());
+            }
+        }
+        let frame = Frame::from_pixels(w as u32, h as u32, pixels, Instant::now());
+        let settings = QualitySettings {
+            codec: Codec::H264,
+            ..Default::default()
+        };
+        let mut encoder = Encoder::new(&frame, &settings, 1500, false, false).unwrap();
+        let mut decoder = Decoder::new().unwrap();
+        let mut scores = Vec::new();
+        let mut previous = None;
+        for i in 0..=REFINE_FRAMES {
+            let Some(packet) = encoder.encode(&frame, i == 0).unwrap() else {
+                continue;
+            };
+            let decoded = decoder.decode(&packet.data).unwrap().unwrap();
+            let mse = decoded
+                .y()
+                .chunks(decoded.strides().0)
+                .take(h)
+                .flat_map(|row| &row[..w])
+                .zip(&reference)
+                .map(|(&v, &expected)| (v as f64 - expected).powi(2))
+                .sum::<f64>()
+                / (w * h) as f64;
+            scores.push(10.0 * (255.0_f64.powi(2) / mse).log10());
+            if i > 0 {
+                let bytes = packet.data.len();
+                if refined(w as u32, h as u32, previous, bytes) {
+                    break;
+                }
+                previous = Some(bytes);
+            }
+        }
+        println!("text luma PSNR (dB): {scores:?}");
+        assert!(scores.len() >= 2);
+        let last = *scores.last().unwrap();
+        assert!(last >= scores[0] && last > 30.0);
+    }
+
     #[test]
     fn stopping_encoder_interrupts_a_full_output_queue() {
         let (tx, _rx) = mpsc::channel(1);

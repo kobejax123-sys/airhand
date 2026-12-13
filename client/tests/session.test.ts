@@ -88,7 +88,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     input: { reset() {} },
     cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null,
     onlineAt: -1, attemptAt: 0, retries: 0, connectedAt: null, dismissedTips: new Set(),
-    hasFrame: false, loggedCodec: null, pendingDecodeLog: null, lastDecodeLogAt: 0,
+    stats: { playback: [] }, hasFrame: false, loggedCodec: null, pendingDecodeLog: null, lastDecodeLogAt: 0,
     emit() {}, syncAudio() {}, syncMic() {}, applySyncState() {}, onConnected() { calls.push("connected"); },
   });
   return { session, calls, timers, api: sandbox.api, store: storeState, formatDuration: sandbox.formatDuration, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };

@@ -170,9 +170,12 @@ void main() {
   float mx = max(max(max(d, e), max(f, b)), h);
   mx += max(mx, max(max(a, c), max(g, i)));
   float amp = sqrt(clamp(min(mn, 2.0 - mx) / max(mx, 1e-5), 0.0, 1.0));
-  float w = amp * peak;
+  // 平坦区域的细小波动通常来自量化。优先增强笔画边缘，限制亮度过冲。
+  float contrast = (mx - mn) * 0.5;
+  float w = amp * peak * smoothstep(4.0 / 255.0, 16.0 / 255.0, contrast);
   float l = (e + w * (b + d + f + h)) / (1.0 + 4.0 * w);
-  color = vec4(clamp(rgb + (l - e), 0.0, 1.0), 1.0);
+  float limit = min(contrast * 0.15, 12.0 / 255.0);
+  color = vec4(clamp(rgb + clamp(l - e, -limit, limit), 0.0, 1.0), 1.0);
 }`;
 
 /** 连续出错这么多次就不再用（退回 2D canvas） */

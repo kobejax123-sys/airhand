@@ -9,6 +9,13 @@ import { annexBToAvc, avcC, codecString, h264NeedsAvc, markH264NeedsAvc } from "
 import { enhance as enhanceFrame, renderPlan, type Area, type EnhanceLevel } from "./enhance.ts";
 import type { VideoHeader } from "./media.ts";
 
+export interface PlaybackStats {
+  drawFps: number;
+  queueDepth: number;
+  skippedDraws: number;
+  recoveryMs: number | null;
+}
+
 interface PendingVideo {
   key: boolean;
   codec: Codec;
@@ -44,6 +51,15 @@ export class VideoPlayer {
   private codec: Codec | null = null;
   private avc = false;
   private waitKey = true;
+  private lastCaptureUs = 0;
+  private intervalMs = 1000 / 60;
+  private draws = 0;
+  private skipped = 0;
+  private measuredAt = performance.now();
+  private recoveryAt: number | null = null;
+  private recoveryMs: number | null = null;
+  private deferred?: VideoFrame;
+  private drawTimer?: ReturnType<typeof setTimeout>;
   private chunks = 0;
   private decoded = 0;
   private configuredAt = 0;
@@ -64,7 +80,28 @@ export class VideoPlayer {
 
   constructor(options: VideoOptions) { this.options = options; }
 
+  stats(): PlaybackStats {
+    const now = performance.now();
+    const drawFps = this.draws * 1000 / Math.max(1, now - this.measuredAt);
+    this.measuredAt = now;
+    this.draws = 0;
+    return {
+      drawFps, queueDepth: this.decoder?.decodeQueueSize ?? 0,
+      skippedDraws: this.skipped, recoveryMs: this.recoveryMs,
+    };
+  }
+
   reset() {
+    this.resetDecoder();
+    this.draws = this.skipped = this.lastCaptureUs = this.decodeAvg = 0;
+    this.measuredAt = performance.now();
+    this.intervalMs = 1000 / 60;
+    this.recoveryAt = this.recoveryMs = null;
+  }
+
+  private resetDecoder() {
+    this.recoveryAt ??= performance.now();
+    this.cancelDraw();
     const decoder = this.decoder;
     this.decoder = null; // reject any late callback from the old decoder
     if (decoder && decoder.state !== "closed") decoder.close();
@@ -123,27 +160,46 @@ export class VideoPlayer {
   /** 一个画面包：头 + 码流（见 media.ts） */
   push(h: VideoHeader, data: Uint8Array) {
     if (h.codec !== this.codec) {
-      if (this.codec !== null) this.reset();
+      if (this.codec !== null) this.resetDecoder();
       this.codec = h.codec;
     }
     this.armFallback(h.codec);
     const hostUs = h.captureUs;
+    const dt = (hostUs - this.lastCaptureUs) / 1000;
+    if (this.lastCaptureUs && dt >= 8 && dt <= 50) this.intervalMs += (dt - this.intervalMs) * 0.25;
+    this.lastCaptureUs = hostUs;
     const v: PendingVideo = {
       key: h.key, codec: h.codec, seq: h.seq, width: h.width, height: h.height, hostUs, data, due: 0,
     };
-    if (v.key) this.waitKey = false;
-    else if (this.waitKey) { this.options.requestKeyframe(); return; }
     const now = performance.now();
     v.due = this.options.sync.onVideo(hostUs, now, this.decodeAvg);
     this.pump();
+    if (v.key) this.waitKey = false;
+    else if (this.waitKey) { this.options.requestKeyframe(); return; }
     if (this.queue.length === 0 && v.due <= now + 1) { this.decode(v); return; }
     this.queue.push(v);
     this.queuedBytes += v.data.byteLength;
     if (this.queue.length > MAX_QUEUED || this.queuedBytes > MAX_BYTES) {
-      // Do not burst 120 stale frames into the decoder after a stalled UI.
-      this.reset();
-      this.options.requestKeyframe();
+      this.recoverQueue();
     } else this.schedule();
+  }
+
+  // 已经收到的关键帧可能还在等音画同步。只保留它和后面的增量帧。
+  private recoverQueue() {
+    const key = this.queue.findLastIndex((f) => f.key);
+    const tail = key >= 0 ? this.queue.slice(key) : [];
+    const bytes = tail.reduce((n, f) => n + f.data.byteLength, 0);
+    this.resetDecoder();
+    if (!tail.length || tail.length > MAX_QUEUED || bytes > MAX_BYTES) {
+      this.options.requestKeyframe();
+      return;
+    }
+    this.codec = tail[0].codec;
+    this.waitKey = false;
+    this.armFallback(this.codec);
+    this.queue = tail;
+    this.queuedBytes = bytes;
+    this.schedule();
   }
 
   private pump = () => {
@@ -162,16 +218,12 @@ export class VideoPlayer {
     this.timer = setTimeout(this.pump, Math.max(0, this.queue[0].due - performance.now()));
   }
   flush() {
-    clearTimeout(this.timer);
-    this.timer = undefined;
-    const q = this.queue;
-    this.queue = [];
-    this.queuedBytes = 0;
-    for (const v of q) this.decode(v);
+    for (const v of this.queue) v.due = 0;
+    this.pump();
   }
 
   private unsupported(codec: Codec) {
-    this.reset();
+    this.resetDecoder();
     if (codec === "h264" && !h264NeedsAvc()) markH264NeedsAvc();
     else this.options.unsupported(codec);
     this.options.requestKeyframe();
@@ -179,7 +231,19 @@ export class VideoPlayer {
 
   private decode(v: PendingVideo) {
     let data = v.data;
+    // 只统计提交解码后的等待时间，音画同步主动推迟的时间不计入积压。
+    const depth = this.decoder?.decodeQueueSize ?? 0;
+    const oldest = this.pending.values().next().value;
+    const budget = Math.min(120, Math.max(60, 3 * this.intervalMs, 2 * this.decodeAvg));
+    const overdue = oldest !== undefined && performance.now() - oldest > budget;
+    if (depth > 8 || (depth >= 3 && overdue)) {
+      if (!v.key) { this.recoverQueue(); return; }
+      // 已有关键帧，保留同步队列和它后面的增量帧，直接替换旧解码器。
+      this.recoveryAt ??= performance.now();
+      this.configKey = "";
+    }
     if (v.key) {
+      this.waitKey = false;
       const codec = codecString(v.codec, v.data);
       let description: Uint8Array | undefined;
       if (v.codec === "h264" && h264NeedsAvc()) {
@@ -207,7 +271,6 @@ export class VideoPlayer {
       this.unsupported(active);
       return;
     }
-    if (decoder.decodeQueueSize > 8) { this.reset(); this.options.requestKeyframe(); return; }
     if (this.avc && !v.key) data = annexBToAvc(data).data;
     this.chunks++;
     const timestamp = v.seq * 1000;
@@ -215,12 +278,13 @@ export class VideoPlayer {
     try {
       decoder.decode(new EncodedVideoChunk({ type: v.key ? "key" : "delta", timestamp, data }));
     } catch {
-      this.reset();
+      this.resetDecoder();
       this.options.requestKeyframe();
     }
   }
 
   private configure(kind: Codec, codec: string, width: number, height: number, key: string, description?: Uint8Array): boolean {
+    this.cancelDraw();
     const old = this.decoder;
     this.decoder = null;
     if (old && old.state !== "closed") old.close();
@@ -229,6 +293,7 @@ export class VideoPlayer {
     this.avc = description !== undefined;
     this.chunks = this.decoded = 0;
     this.configuredAt = performance.now();
+    this.armFallback(kind);
     let decoder: VideoDecoder | null = null;
     try {
       decoder = new VideoDecoder({
@@ -245,7 +310,7 @@ export class VideoPlayer {
           console.warn("video decoder error", e);
           if (this.decoder !== decoder) return;
           if (this.decoded === 0) this.unsupported(kind);
-          else { this.reset(); this.options.requestKeyframe(); }
+          else { this.resetDecoder(); this.options.requestKeyframe(); }
         },
       });
       this.decoder = decoder;
@@ -269,6 +334,34 @@ export class VideoPlayer {
       this.decodeAvg = this.decodeAvg === 0 ? ms : this.decodeAvg * 0.9 + ms * 0.1;
     }
     if (this.pending.size > 32) this.pending.clear();
+    // 积压时仍逐帧解码维护参考关系，仅合并绘制。若后续解码停住也要显示最后一帧。
+    if (this.deferred) {
+      this.deferred.close();
+      this.deferred = undefined;
+      this.skipped++;
+    }
+    if (this.decoded > 1 && !this.options.sync.enabled && (this.decoder?.decodeQueueSize ?? 0) >= 2) {
+      this.deferred = frame;
+      this.drawTimer ??= setTimeout(() => {
+        this.drawTimer = undefined;
+        const latest = this.deferred!;
+        this.deferred = undefined;
+        this.present(latest);
+      }, 8);
+      return;
+    }
+    if (this.drawTimer !== undefined) this.cancelDraw();
+    this.present(frame);
+  }
+
+  private cancelDraw() {
+    clearTimeout(this.drawTimer);
+    this.drawTimer = undefined;
+    this.deferred?.close();
+    this.deferred = undefined;
+  }
+
+  private present(frame: VideoFrame) {
     const w = frame.displayWidth;
     const h = frame.displayHeight;
     if (w !== this.frameW || h !== this.frameH) {
@@ -279,6 +372,11 @@ export class VideoPlayer {
     this.last?.close();
     this.last = frame;
     this.render(frame);
+    this.draws++;
+    if (this.recoveryAt !== null) {
+      this.recoveryMs = performance.now() - this.recoveryAt;
+      this.recoveryAt = null;
+    }
   }
 
   private render(frame: VideoFrame) {

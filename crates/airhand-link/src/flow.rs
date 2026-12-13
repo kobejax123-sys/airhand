@@ -23,14 +23,14 @@
 //!   至少降 10%（量不出带宽时降 20%）。降了之后等一个往返加上排着的队再看：正在消下去就接着等；
 //!   降了两次还是不见少，说明不是我们发多了（换了路由、别的下载占着路由器的缓冲区），以现在的单向时延为新的基准；
 //! * 不排队（低于 [`QUEUE_LOW_MS`]），编码器也确实用到了估计值的一半以上：每秒约加 15%，接近上次拥塞时的带宽时
-//!   每秒约 4%，不超过画质设置里的码率。画面静止、编码器用不了那么多时不加：没有证据说明网络撑得住；
+//!   每秒约 4%。拥塞消退一秒且用足八成时可加快至每秒约 25%。画面静止时不加，不超过画质上限；
 //! * 估计值变化 5% 以上才交给编码器，不用每帧都重新配置编码器。
 //!
 //! **到达时刻**：只看排队，看不见不排队、直接丢包的网络。公网上（尤其家宽的上行）大流量的 UDP 常被限速
 //! （令牌桶，超了就丢），这时只看每一帧自己什么时候开始到，码率一直顶在上限，一直丢、一直等重传：在一条被限到
 //! 5 Mbps 的路上（往返 40 ms、上限 8 Mbps），帧的延迟从 35 ms 涨到 93 ms，帧率从 48 掉到 34。所以到达时刻含着等前面的帧
-//! 重传（见上），丢包马上就体现成排队、码率马上降下来，和以前一条有序流时一样。代价是丢包多、带宽却够用时码率
-//! 也降得多（随机丢 1% 时降到两成左右）：延迟优先。
+//! 重传（见上），丢包会体现成排队。重传常让多帧一起到达，
+//! 这时三帧算出的带宽不可靠。最近排队曾回落、交付速率没有大跌时，重复停顿每秒最多降一次；持续拥塞照常降。
 //!
 //! 每路控制端定时报告收完和停顿的帧数。被控端根据近期帧大小估计每帧的数据包数，换算为丢包率。
 //! 超过 [`LOSS_HIGH`] 时每秒最多降一次。
@@ -301,18 +301,58 @@ impl FlowState {
             .range(n - STANDING..)
             .map(|s| s.queue)
             .fold(f64::INFINITY, f64::min);
-        let signals = Signals {
+        let mut signals = Signals {
             standing,
             busy: self.busy_kbps(),
             used: self.used_kbps(),
             srtt: self.srtt_ms,
             blocked: std::mem::take(&mut self.blocked),
         };
+        // 重传后常有几帧一起交付，短间隔算出的带宽会虚高。只在刚有空队列、
+        // 帧成批交付且近期吞吐没有崩塌时缓降。持续排队仍走原来的拥塞控制。
+        if signals.congested() {
+            let clustered = self.clustered_arrivals();
+            // 累积确认可能合并同一批的数帧。短时停顿后队列已经排空时，沿用本轮退让节奏。
+            let recovering = self.rate.stall_cut.is_some_and(|t| now < t + LOSS_CUT_EVERY);
+            if (clustered || recovering)
+                && self.recently_clear()
+                && signals.used.is_none_or(|u| u >= self.rate.estimate * 0.4)
+            {
+                self.rate.on_stall(now, signals.used);
+                return;
+            }
+            if clustered {
+                // 成批交付时三帧算出的带宽不可靠。持续排队仍降码，单次按未测到带宽处理。
+                signals.busy = None;
+            }
+        }
         if self.rate.update(now, signals) == Verdict::Rebase {
             self.min_owd = WindowMin::default();
             self.min_owd.push(owd, now);
             self.samples.clear();
         }
+    }
+
+    fn clustered_arrivals(&self) -> bool {
+        let latest = self.samples.back().unwrap().arrived;
+        let recent = self
+            .samples
+            .iter()
+            .rev()
+            .take_while(|s| latest.saturating_sub(s.arrived) <= 300_000);
+        recent.clone().zip(recent.skip(1)).any(|(b, a)| {
+            a.queue.max(b.queue) > QUEUE_HIGH_MS && b.arrived.saturating_sub(a.arrived) < 2_000
+        })
+    }
+
+    fn recently_clear(&self) -> bool {
+        let latest = self.samples.back().unwrap().arrived;
+        self.samples
+            .iter()
+            .rev()
+            .skip(STANDING)
+            .take_while(|s| latest.saturating_sub(s.arrived) <= 300_000)
+            .any(|s| s.queue < QUEUE_LOW_MS)
     }
 
     /// 链路一直在忙的那几段（这一帧排的队比和上一次到达的间隔还长）里的交付速率：就是带宽（kbps）
@@ -461,6 +501,8 @@ impl FlowState {
         // 还在旧路上的帧确认回来时不算时延样本（旧路快的话，新路会被当成一直在排队）
         self.old_path = Some(self.sent);
         self.last_report = None;
+        self.rate.stall_seen = None;
+        self.rate.stall_cut = None;
         self.packets_per_frame = 1.0;
         if lost {
             self.pending.clear();
@@ -483,6 +525,12 @@ struct Signals {
     srtt: f64,
     /// 在途字节挡住过要发的帧
     blocked: bool,
+}
+
+impl Signals {
+    fn congested(&self) -> bool {
+        self.standing > QUEUE_HIGH_MS || (self.blocked && self.standing > QUEUE_LOW_MS)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -510,6 +558,10 @@ struct Rate {
     capacity: Option<f64>,
     /// 最近报告的丢包率和报告的时刻（见模块说明的"丢包"）
     loss: Option<(f64, Instant)>,
+    /// 首次确认到一批积压的帧，等再次停顿才降，忽略孤立抖动
+    stall_seen: Option<Instant>,
+    /// 上次短时停顿降码率，和持续拥塞的等待期分开
+    stall_cut: Option<Instant>,
     /// 上次因为丢包降码率的时刻
     loss_cut: Option<Instant>,
 }
@@ -525,8 +577,36 @@ impl Rate {
             episode: None,
             capacity: None,
             loss: None,
+            stall_seen: None,
+            stall_cut: None,
             loss_cut: None,
         }
+    }
+
+    fn on_stall(&mut self, now: Instant, used: Option<f64>) {
+        self.raised = None;
+        if self.stall_seen.is_none_or(|t| now >= t + LOSS_CUT_EVERY) {
+            self.stall_seen = Some(now);
+            return;
+        }
+        if self
+            .stall_seen
+            .is_some_and(|t| now < t + Duration::from_millis(50))
+            || self.hold.is_some_and(|t| now < t)
+            || self.stall_cut.is_some_and(|t| now < t + LOSS_CUT_EVERY)
+            || self.loss_cut.is_some_and(|t| now < t + LOSS_CUT_EVERY)
+        {
+            return;
+        }
+        self.stall_cut = Some(now);
+        // 近期交付速率不到估计的七成时，给重传留出更多带宽，减少在途窗口挡住新帧的时间。
+        let factor = if used.is_some_and(|u| u < self.estimate * 0.7) {
+            0.8
+        } else {
+            0.9
+        };
+        self.estimate = (self.estimate * factor).max(self.floor());
+        self.apply();
     }
 
     /// 报告了最近的丢包率（见模块说明的"丢包"）：太多了就降
@@ -556,7 +636,7 @@ impl Rate {
         let held = self.hold.is_some_and(|t| now < t);
         // 降了之后多久再看：一个往返加上排着的队
         let wait = Duration::from_secs_f64(((s.srtt + s.standing) / 1000.0).clamp(0.1, 1.0));
-        if s.standing > QUEUE_HIGH_MS || (s.blocked && s.standing > QUEUE_LOW_MS) {
+        if s.congested() {
             self.raised = None;
             if held {
                 return Verdict::Keep;
@@ -599,7 +679,17 @@ impl Rate {
             self.raised = Some(now);
             if s.used.is_some_and(|u| u >= self.estimate * 0.5) && !self.lossy(now) {
                 let near = self.capacity.is_some_and(|c| self.estimate >= c * 0.9);
-                let per_sec = if near { 0.04 } else { 0.15 };
+                // 持续一秒无拥塞、编码器确实用满了当前码率，再加快探测。
+                let clear = self.hold.is_some_and(|t| now >= t + Duration::from_secs(1))
+                    && s.used.is_some_and(|u| u >= self.estimate * 0.8)
+                    && self.stall_cut.is_none_or(|t| now >= t + LOSS_CUT_EVERY);
+                let per_sec = if clear {
+                    0.25
+                } else if near {
+                    0.04
+                } else {
+                    0.15
+                };
                 self.estimate =
                     (self.estimate * (1.0 + per_sec * dt) + 100.0 * dt).min(self.target as f64);
                 // 超过上次拥塞时的带宽不少了：网络变好了
@@ -1161,6 +1251,62 @@ mod tests {
         }
     }
 
+    #[test]
+    fn one_cluster_does_not_cut_the_rate() {
+        let mut r = Rate::new(8000);
+        let t = Instant::now();
+        r.on_stall(t, None);
+        r.on_stall(t + Duration::from_millis(4), Some(6500.0));
+        assert_eq!(r.applied, 8000);
+        r.on_stall(t + Duration::from_millis(200), Some(6500.0));
+        assert_eq!(r.applied, 7200);
+        r.on_stall(t + Duration::from_millis(300), Some(6500.0));
+        assert_eq!(r.applied, 7200);
+        r.on_stall(t + Duration::from_millis(1500), Some(4000.0));
+        r.on_stall(t + Duration::from_millis(1700), Some(4000.0));
+        assert_eq!(r.applied, 5760);
+    }
+
+    #[test]
+    fn burst_retransmissions_back_off_once_but_sustained_queues_still_cut() {
+        let mut f = FlowState::default();
+        f.set_target(8000, true);
+        let t = f.epoch;
+        // 前面一帧在重传，后面的帧一起交付，随后恢复；一秒内重复三次。
+        for i in 0..45u32 {
+            let at = i as u64 * 16;
+            let arrived = if i % 15 >= 10 {
+                at + (15 - i as u64 % 15) * 16
+            } else {
+                at
+            };
+            f.on_sent_at(i + 1, 16_000, t + Duration::from_millis(at));
+            f.on_ack_at(
+                i + 1,
+                Some(arrived * 1000),
+                t + Duration::from_millis(arrived + 60),
+            );
+        }
+        assert!(
+            (7000..8000).contains(&f.bitrate_kbps()),
+            "{}",
+            f.bitrate_kbps()
+        );
+        // 持续排队不能被短时停顿的冷却期挡住。
+        let before = f.bitrate_kbps();
+        for i in 45..54u32 {
+            let at = i as u64 * 16;
+            let arrived = at + (i as u64 - 45) * 25;
+            f.on_sent_at(i + 1, 16_000, t + Duration::from_millis(at));
+            f.on_ack_at(
+                i + 1,
+                Some(arrived * 1000),
+                t + Duration::from_millis(arrived + 60),
+            );
+        }
+        assert!(f.bitrate_kbps() < before * 3 / 4);
+    }
+
     /// 网络通畅：一直是画质设置里的码率，不排队
     #[test]
     fn a_clear_path_keeps_the_target() {
@@ -1185,7 +1331,9 @@ mod tests {
         assert!(s.worst_queue() < 80.0, "{}", s.worst_queue());
         // 带宽回来了：逐步回到画质设置里的码率
         s.link.kbps = 50_000.0;
-        s.run(15.0);
+        s.run(8.0);
+        assert!(s.f.bitrate_kbps() >= 6400, "{}", s.f.bitrate_kbps());
+        s.run(7.0);
         assert_eq!(s.f.bitrate_kbps(), 8000);
     }
 

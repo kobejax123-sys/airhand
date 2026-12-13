@@ -270,3 +270,83 @@ test("H.264 静止桌面超时先自动切 AVC 重试，再超时才上报不可
     (globalThis as any).EncodedVideoChunk = chunks;
   }
 });
+
+test("积压时复用现成的关键帧、跳过过时绘制，音画同步和断线清理不丢最后一帧", async () => {
+  const saved = [globalThis.VideoDecoder, globalThis.EncodedVideoChunk];
+  const decoders: any[] = [];
+  const drawn: number[] = [], closed: number[] = [];
+  let keys = 0;
+  (globalThis as any).VideoDecoder = class {
+    decodeQueueSize = 0;
+    state = "configured";
+    output: any;
+    submitted: number[] = [];
+    constructor({ output }: any) { this.output = output; decoders.push(this); }
+    configure() {}
+    close() { this.state = "closed"; }
+    decode(c: any) { this.submitted.push(c.timestamp); }
+  };
+  (globalThis as any).EncodedVideoChunk = class { constructor(c: any) { Object.assign(this, c); } };
+  const sync = { enabled: false, onVideo: (_: number, now: number) => now };
+  const player = new VideoPlayer({
+    canvas: { width: 16, height: 16 } as any,
+    ctx: { drawImage(f: any) { drawn.push(f.timestamp); } } as any,
+    sync: sync as any,
+    requestKeyframe() { keys++; }, unsupported() { assert.fail(); }, recovered() {}, resized() {},
+  });
+  const push = (seq: number, key: boolean, fps = 60) => player.push({
+    seq, key, codec: "av1", width: 16, height: 16, captureUs: seq * 1e6 / fps,
+  }, new Uint8Array(1));
+  const output = (n: number) => decoders.at(-1).output({
+    timestamp: n * 1000, displayWidth: 16, displayHeight: 16, close() { closed.push(n); },
+  });
+  try {
+    for (const fps of [30, 60, 90, 120]) {
+      player.reset();
+      push(1, true, fps);
+      const old = decoders.at(-1);
+      old.decodeQueueSize = 9;
+      push(2, true, fps);
+      push(3, false, fps);
+      assert.equal(old.state, "closed");
+      assert.deepEqual(decoders.at(-1).submitted, [2000, 3000]);
+      assert.equal(keys, 0);
+    }
+    const d = decoders.at(-1);
+    output(2);
+    d.decodeQueueSize = 3;
+    output(3);
+    push(4, false);
+    output(4);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(drawn, [2000, 4000]);
+    assert.ok(closed.includes(3));
+    const stats = player.stats();
+    assert.ok(stats.drawFps > 0 && stats.recoveryMs !== null);
+    assert.equal(stats.skippedDraws, 1);
+    assert.equal(stats.queueDepth, 3);
+    sync.enabled = true;
+    push(5, false);
+    output(5);
+    assert.equal(drawn.at(-1), 5000);
+    push(6, false);
+    await new Promise((r) => setTimeout(r, 130));
+    push(7, false);
+    assert.equal(keys, 1, "队列只有三帧，但已超过时间预算");
+    assert.equal(d.state, "closed");
+    player.reset();
+    assert.equal(player.stats().skippedDraws, 0);
+    push(8, true);
+    decoders.at(-1).decodeQueueSize = 9;
+    sync.onVideo = (_, now) => now + 500;
+    push(9, false);
+    push(10, true);
+    push(11, false);
+    player.flush();
+    assert.deepEqual(decoders.at(-1).submitted, [10000, 11000]);
+    assert.equal(keys, 1, "同步队列中已有关键帧，不重复请求");
+  } finally {
+    player.dispose();
+    [globalThis.VideoDecoder, globalThis.EncodedVideoChunk] = saved as [typeof VideoDecoder, typeof EncodedVideoChunk];
+  }
+});
