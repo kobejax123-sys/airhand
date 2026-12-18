@@ -181,6 +181,12 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
         VIDEO_QUEUE,
         audio::QUEUE,
         |admitted, senders| {
+            #[cfg(windows)]
+            info!(
+                session_id,
+                privacy_requested = admitted.privacy,
+                "desktop session admitted"
+            );
             let mut desktop = Desktop::new(session_id, senders, slot);
             // 接替同控制端旧会话时 confirmed() 会早于 start() 调用，提前填入防窥初始诉求
             desktop.privacy_at_start = admitted.privacy;
@@ -326,7 +332,7 @@ impl Desktop {
             flows: Arc::default(),
             cursor: Arc::default(),
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
-            injector: InjectorThread::new(),
+            injector: InjectorThread::new(session_id),
             sound: None,
             clip,
             clip_tick: ticker(clipboard::POLL),
@@ -572,6 +578,7 @@ impl Platform for Desktop {
         info!(
             session_id = self.session_id,
             displays = self.displays.len(),
+            virtual_displays = self.displays.iter().filter(|d| d.is_virtual).count(),
             ?view,
             "desktop session starting"
         );
@@ -771,7 +778,7 @@ impl Platform for Desktop {
                 // 列不出来（例如切换显示模式的瞬间）时保留原来的列表
                 if !now.is_empty() && now != self.displays {
                     let next = follow_view(&self.displays, &self.view, &now, fill_in.as_deref());
-                    info!(session_id, ?now, view = ?next, "displays changed");
+                    info!(session_id, virtual_fill_in = fill_in.is_some(), ?now, view = ?next, "displays changed");
                     self.displays = now;
                     // 序号没变的那几路接着编：采集线程自己会重新打开（旋转、改分辨率……）
                     self.apply_view(next).await;

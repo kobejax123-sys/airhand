@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use std::sync::mpsc;
 
 use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
+use tracing::info;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
@@ -28,9 +29,43 @@ pub(crate) const INJECTED: usize = 0x4169_7248; // "AirH"
 
 #[derive(Default)]
 pub struct WinInjector {
+    session_id: u64,
     keys: HashSet<Key>,
     buttons: HashSet<MouseButton>,
     batch: Vec<INPUT>,
+    seen: [bool; 4],
+}
+
+#[derive(Clone, Copy, Debug)]
+enum InputKind {
+    MouseMove,
+    MouseButton,
+    MouseWheel,
+    Keyboard,
+}
+
+impl InputKind {
+    fn of(input: &INPUT) -> Self {
+        if input.r#type == INPUT_KEYBOARD {
+            return Self::Keyboard;
+        }
+        // 这里的 INPUT 只由 mouse 和 keybd 构造，键盘以外的成员是 mi。
+        let flags = unsafe { input.Anonymous.mi.dwFlags };
+        if flags.contains(MOUSEEVENTF_MOVE) {
+            Self::MouseMove
+        } else if flags.contains(MOUSEEVENTF_WHEEL) || flags.contains(MOUSEEVENTF_HWHEEL) {
+            Self::MouseWheel
+        } else {
+            Self::MouseButton
+        }
+    }
+}
+
+struct Batch {
+    session_id: u64,
+    events: Vec<INPUT>,
+    // 记录首次提交的类别和它在这一批里的位置，不记输入内容。
+    first: [Option<(InputKind, usize)>; 4],
 }
 
 fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: u32) -> INPUT {
@@ -118,6 +153,13 @@ fn to_absolute(d: &DisplayInfo, x: f32, y: f32) -> (i32, i32) {
 }
 
 impl WinInjector {
+    pub fn new(session_id: u64) -> Self {
+        Self {
+            session_id,
+            ..Self::default()
+        }
+    }
+
     pub fn handle(&mut self, events: &[InputEvent], display: &DisplayInfo) {
         self.batch.clear();
         for ev in events {
@@ -134,7 +176,10 @@ impl WinInjector {
                 // 相对移动：和真鼠标一样注入（游戏读原始输入或者光标的位移都对得上），
                 // 光标的移动按系统的指针速度 / 加速设置走
                 InputEvent::MouseDelta { dx, dy } => {
-                    self.batch.push(mouse(MOUSEEVENTF_MOVE, *dx, *dy, 0));
+                    // 相邻的移动合并后可能正好抵消。
+                    if *dx != 0 || *dy != 0 {
+                        self.batch.push(mouse(MOUSEEVENTF_MOVE, *dx, *dy, 0));
+                    }
                 }
                 InputEvent::MouseButton { button, down } => {
                     // 不认识的按钮（对方版本新增的）HostStreams 已经滤掉了，这里再防一手
@@ -143,8 +188,9 @@ impl WinInjector {
                     }
                     if *down {
                         self.buttons.insert(*button);
-                    } else {
-                        self.buttons.remove(button);
+                    } else if !self.buttons.remove(button) {
+                        // 只松开本会话按下的按钮，避免干扰本地操作。
+                        continue;
                     }
                     let (f, data) = button_flags(*button, *down);
                     self.batch.push(mouse(f, 0, 0, data));
@@ -206,21 +252,44 @@ impl WinInjector {
         if self.batch.is_empty() {
             return;
         }
-        let _ = INJECTOR.send(std::mem::take(&mut self.batch));
+        let mut first = [None; 4];
+        if self.seen.contains(&false) {
+            for (index, input) in self.batch.iter().enumerate() {
+                let kind = InputKind::of(input);
+                let slot = kind as usize;
+                if !self.seen[slot] {
+                    self.seen[slot] = true;
+                    first[slot] = Some((kind, index));
+                }
+            }
+        }
+        let _ = INJECTOR.send(Batch {
+            session_id: self.session_id,
+            events: std::mem::take(&mut self.batch),
+            first,
+        });
     }
 }
 
 /// 注入线程（第一次使用时启动，随进程退出）
-static INJECTOR: LazyLock<mpsc::Sender<Vec<INPUT>>> = LazyLock::new(|| {
-    let (tx, rx) = mpsc::channel::<Vec<INPUT>>();
+static INJECTOR: LazyLock<mpsc::Sender<Batch>> = LazyLock::new(|| {
+    let (tx, rx) = mpsc::channel::<Batch>();
     std::thread::Builder::new()
         .name("airhand-input".into())
         .spawn(move || {
             while let Ok(batch) = rx.recv() {
                 crate::host::desktop::follow();
-                crate::host::dpi_aware(|| unsafe {
-                    SendInput(&batch, std::mem::size_of::<INPUT>() as i32);
+                let sent = crate::host::dpi_aware(|| unsafe {
+                    SendInput(&batch.events, std::mem::size_of::<INPUT>() as i32)
                 });
+                for (kind, index) in batch.first.into_iter().flatten() {
+                    info!(
+                        session_id = batch.session_id,
+                        ?kind,
+                        accepted = index < sent as usize,
+                        "first remote input submitted to Windows"
+                    );
+                }
             }
         })
         .expect("spawn input thread");

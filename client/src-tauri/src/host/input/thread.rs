@@ -74,8 +74,8 @@ pub struct InjectorThread {
 }
 
 impl InjectorThread {
-    pub fn new() -> Self {
-        Self::spawn(Injector::new)
+    pub fn new(session_id: u64) -> Self {
+        Self::spawn(move || Injector::new(session_id))
     }
 
     /// `make` 在注入线程上调用：注入器不用能在线程之间传

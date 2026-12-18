@@ -35,10 +35,10 @@ pub struct Injector {
 }
 
 impl Injector {
-    pub fn new() -> Self {
+    pub fn new(_session_id: u64) -> Self {
         Self {
             #[cfg(windows)]
-            inner: windows::WinInjector::default(),
+            inner: windows::WinInjector::new(_session_id),
             #[cfg(target_os = "linux")]
             inner: x11::X11Injector::default(),
             #[cfg(target_os = "macos")]
@@ -88,7 +88,7 @@ mod tests {
         println!("display {d:?}");
 
         let before = cursor();
-        let mut inj = Injector::new();
+        let mut inj = Injector::new(0);
         inj.handle(
             &[InputEvent::MouseMove {
                 x: 0.5,
@@ -248,7 +248,7 @@ mod x11_tests {
             .into_iter()
             .find(|d| d.primary)
             .unwrap();
-        let mut inj = Injector::new();
+        let mut inj = Injector::new(0);
 
         // 鼠标
         inj.handle(
