@@ -71,7 +71,7 @@ class WebConsole extends ConsoleLink implements Backend {
   override async connect(
     code: string,
     opts: ConnectOptions,
-    view: MediaView,
+    view: MediaView | null,
     onEvent: (ev: SessionEvent) => void,
     clipboard: boolean,
   ): Promise<SessionInfo> {

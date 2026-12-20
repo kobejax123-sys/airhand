@@ -13,13 +13,16 @@ import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
 import type { RemoteSession } from "../lib/session";
+import type { TerminalSession } from "../lib/terminal";
 import { showGrid, store, useSession, useSessionTitle, useStore } from "../lib/store";
+import { deviceTitle } from "../lib/devices";
 import { ServerIndicator, SettingsButton } from "./AppMenu";
 import {
   IconClose,
   IconGrid,
   IconMonitor,
   IconPlus,
+  IconTerminal,
   IconWarn,
   IconWinClose,
   IconWinMaximize,
@@ -55,6 +58,7 @@ const DRAG_THRESHOLD = 4;
 function TabStrip() {
   const t = useT();
   const sessions = useStore((s) => s.sessions);
+  const terminals = useStore((s) => s.terminals);
   const view = useStore((s) => s.view);
   const draft = useStore((s) => s.draft);
   const grid = useStore(showGrid);
@@ -147,6 +151,9 @@ function TabStrip() {
       {sessions.map((s) => (
         <SessionTab key={s.id} s={s} active={view === s.id} onPress={press} />
       ))}
+      {terminals.map((x) => (
+        <TerminalTab key={x.id} s={x} active={view === x.id} />
+      ))}
       {draft && (
         <div
           role="tab"
@@ -158,8 +165,8 @@ function TabStrip() {
         >
           <span className="tab-icon">{draft.busy ? <span className="spinner tiny" /> : <IconMonitor size={15} />}</span>
           <span className="tab-title">{t("tabs.new")}</span>
-          {/* 没有会话时它是唯一的标签，不能关 */}
-          {sessions.length > 0 && <CloseButton view="new" title={t("tabs.closeDraft")} />}
+          {/* 没有会话和终端时它是唯一的标签，不能关 */}
+          {sessions.length + terminals.length > 0 && <CloseButton view="new" title={t("tabs.closeDraft")} />}
         </div>
       )}
       <button className="tab-add" title={t("tabs.newTip")} onMouseDown={keepFocus} onClick={store.newTab}>
@@ -200,6 +207,35 @@ function SessionTab({
           <IconWarn size={14} className="tab-warn" />
         ) : (
           <span className={`avatar tiny ${s.state}`}>{name.slice(0, 1).toUpperCase()}</span>
+        )}
+      </span>
+      <span className="tab-title">{name}</span>
+      <CloseButton view={s.id} title={t("tabs.closeSession")} />
+    </div>
+  );
+}
+
+function TerminalTab({ s, active }: { s: TerminalSession; active: boolean }) {
+  const t = useT();
+  // 名字：我的设备里起过名字就用它，否则用对方的设备名，都没有就是控制码
+  const saved = useStore((st) => st.devices.find((d) => d.code === s.code));
+  const name = t("terminal.tab", { name: saved ? deviceTitle(saved) : s.hostName || fmtCode(s.code) });
+  return (
+    <div
+      role="tab"
+      aria-selected={active}
+      className={`tab ${active ? "active" : ""}`}
+      title={`${name} · ${fmtCode(s.code)}`}
+      onPointerDown={(e) => e.button === 0 && store.setView(s.id)}
+      {...middleClickCloses(s.id)}
+    >
+      <span className="tab-icon">
+        {s.state.kind === "connecting" ? (
+          <span className="spinner tiny" />
+        ) : s.state.kind === "closed" ? (
+          <IconWarn size={14} className="tab-warn" />
+        ) : (
+          <IconTerminal size={15} />
         )}
       </span>
       <span className="tab-title">{name}</span>

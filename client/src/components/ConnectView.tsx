@@ -2,8 +2,8 @@
 //
 // 输入的内容放在 store 里（Draft），切到别的标签再回来时还在。
 import { useEffect, useRef, useState } from "react";
-import type { SavedDevice } from "../lib/api";
-import { fmtCode, forgetDevice, openSession, renameDevice, resetDraft, restoreDevice } from "../lib/actions";
+import { PAIRING_PROBLEMS, type SavedDevice } from "../lib/api";
+import { fmtCode, forgetDevice, openSession, openTerminal, renameDevice, resetDraft, restoreDevice } from "../lib/actions";
 import { deviceTitle, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { problemText, sessionStateText } from "../lib/messages";
@@ -11,10 +11,7 @@ import { bestCodec, codecUsable } from "../lib/codec";
 import { CODEC_LABEL, PRESETS, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
 import { store, useSession, useStore, type Draft } from "../lib/store";
-
-/** 这些问题要用户输入配对码（对方的身份变了也是：重新配对才认新的身份） */
-const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
-import { IconBolt, IconClose, IconMonitor, IconPencil, IconSearch, IconWarn } from "./Icons";
+import { IconBolt, IconClose, IconMonitor, IconPencil, IconSearch, IconTerminal, IconWarn } from "./Icons";
 
 export function ConnectView() {
   const t = useT();
@@ -82,6 +79,11 @@ export function ConnectView() {
   const connect = () => {
     if (!ready || busy || !online) return;
     void openSession(code, presetSettings(preset, codec), { pairing: pairingReady ? pairing : null });
+  };
+
+  const terminal = () => {
+    if (!ready || busy || !online) return;
+    openTerminal(code, { pairing: pairingReady ? pairing : null });
   };
 
   /** 我的设备：用上次的画质连（没记下画质的用默认预设） */
@@ -229,6 +231,10 @@ export function ConnectView() {
             {busy ? <span className="spinner" /> : <IconBolt size={18} />}
             <span>{busy ? t("connect.busy") : !online ? t("connect.waitServer") : t("connect.go")}</span>
           </button>
+          <button className="ghost-btn nt-terminal" disabled={!ready || busy || !online} onClick={terminal}>
+            <IconTerminal size={16} />
+            <span>{t("terminal.open")}</span>
+          </button>
         </section>
 
         <MyDevices onOpen={openDevice} disabled={busy || !online} />
@@ -311,6 +317,7 @@ function MyDevices({ onOpen, disabled }: { onOpen: (d: SavedDevice) => void; dis
             disabled={disabled}
             editing={editing === d.code}
             onOpen={() => onOpen(d)}
+            onTerminal={() => openTerminal(d.code)}
             onEdit={(on) => setEditing(on ? d.code : null)}
             onForget={() => {
               forgetDevice(d.code);
@@ -330,6 +337,7 @@ function DeviceItem({
   disabled,
   editing,
   onOpen,
+  onTerminal,
   onEdit,
   onForget,
 }: {
@@ -339,6 +347,7 @@ function DeviceItem({
   disabled: boolean;
   editing: boolean;
   onOpen: () => void;
+  onTerminal: () => void;
   onEdit: (on: boolean) => void;
   onForget: () => void;
 }) {
@@ -396,6 +405,17 @@ function DeviceItem({
       </span>
       {!editing && (
         <span className="device-actions">
+          <button
+            className="icon-btn subtle"
+            title={t("terminal.button")}
+            disabled={disabled}
+            onClick={(e) => {
+              e.stopPropagation();
+              onTerminal();
+            }}
+          >
+            <IconTerminal size={13} />
+          </button>
           <button
             className="icon-btn subtle"
             title={t("devices.rename")}

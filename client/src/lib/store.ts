@@ -9,6 +9,7 @@ import { KEEP_RESOLUTION_KEY, initialKeepResolution } from "./fit";
 import { syncPopoutThemes } from "./popout";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import type { RemoteSession } from "./session";
+import type { TerminalSession } from "./terminal";
 import { applyThemeToDoc, initialTheme, saveTheme, type Theme } from "./theme";
 
 /** "new" = 新建连接标签，"grid" = 多屏总览，其余为会话 id */
@@ -44,13 +45,16 @@ export type AppToast =
   | { kind: "exportedLogs"; path: string }
   | { kind: "emptyLogs" }
   | { kind: "sameDirLogs" }
+  | { kind: "terminalInputTooLarge" }
   | { kind: "error"; error: unknown };
 
 interface State {
   /** 顺序就是标签的顺序 */
   sessions: RemoteSession[];
+  /** 终端标签（排在会话标签后面） */
+  terminals: TerminalSession[];
   view: View;
-  /** 新建连接标签（总在会话标签后面）；没有会话时一定有 */
+  /** 新建连接标签（总在会话和终端标签后面）；没有会话和终端时一定有 */
   draft: Draft | null;
   recent: Recent[];
   /** 我的设备：连接过的电脑，最近连过的在前面 */
@@ -120,6 +124,7 @@ export const emptyDraft = (): Draft => ({
 
 let state: State = {
   sessions: [],
+  terminals: [],
   view: "new",
   draft: emptyDraft(),
   recent: [],
@@ -162,6 +167,11 @@ function syncVisibility() {
 /** 多屏总览标签：两台以上才有意义；正在看的时候不消失 */
 export const showGrid = (st: State) => st.sessions.length >= 2 || (st.view === "grid" && st.sessions.length > 0);
 
+/** 还连着（或者在等、在重连）的会话和终端数：为 0 时关闭控制台不会丢掉什么，不用问 */
+export const activeCount = (st: State) =>
+  st.sessions.filter((s) => s.state !== "closed").length +
+  st.terminals.filter((t) => t.state.kind === "open" || t.state.kind === "connecting").length;
+
 /**
  * 给用户看的服务器状态：连不上之后在重试的，连上之前都算离线（不在「离线」和「连接中」之间来回跳）；
  * 只有第一次连接（还没出过问题）时是连接中
@@ -172,7 +182,12 @@ export const serverStatus = (st: State): ServerStatus =>
 
 /** 标签栏从左到右的顺序 */
 export function tabOrder(st: State = state): View[] {
-  return [...(showGrid(st) ? ["grid"] : []), ...st.sessions.map((s) => s.id), ...(st.draft ? ["new"] : [])];
+  return [
+    ...(showGrid(st) ? ["grid"] : []),
+    ...st.sessions.map((s) => s.id),
+    ...st.terminals.map((t) => t.id),
+    ...(st.draft ? ["new"] : []),
+  ];
 }
 
 export const store = {
@@ -262,11 +277,12 @@ export const store = {
   patchDraft: (patch: Partial<Draft>) => {
     if (state.draft) set({ draft: { ...state.draft, ...patch } });
   },
-  /** 关闭新建连接标签。没有会话时它是唯一的标签，不能关 */
+  /** 关闭新建连接标签。没有会话和终端时它是唯一的标签，不能关 */
   closeDraft: () => {
-    if (!state.draft || state.sessions.length === 0) return;
+    if (!state.draft || state.sessions.length + state.terminals.length === 0) return;
     // 它在最右边：关掉后显示左边那个
-    const view = state.view === "new" ? state.sessions[state.sessions.length - 1].id : state.view;
+    const tabs = tabOrder();
+    const view = state.view === "new" ? tabs[tabs.length - 2] : state.view;
     set({ draft: null, view });
   },
   /** 连上了：新建连接标签变成这个会话的标签 */
@@ -289,13 +305,46 @@ export const store = {
       ...state.recent.filter((r) => r.code !== s.code),
     ].slice(0, MAX_RECENT);
     let { view, draft } = state;
-    if (sessions.length === 0) {
+    if (sessions.length + state.terminals.length === 0) {
       draft = draft ?? emptyDraft();
       view = "new";
     } else if (view === id) {
-      view = sessions[idx]?.id ?? (draft ? "new" : sessions[idx - 1].id);
+      view = sessions[idx]?.id ?? state.terminals[0]?.id ?? (draft ? "new" : sessions[idx - 1].id);
     }
     set({ sessions, view, draft, recent, immersive: view === state.view ? state.immersive : false });
+  },
+  /** 开了终端：新建连接标签变成这个终端的标签 */
+  addTerminal: (t: TerminalSession) =>
+    set({ terminals: [...state.terminals, t], view: t.id, draft: null, immersive: false }),
+  /** 终端连不上是因为要配对码：关掉它，换成填好控制码和原因的新建连接标签（在那里输入配对码再打开终端） */
+  terminalNeedsPairing: (id: string, reason: Problem) => {
+    const t = state.terminals.find((x) => x.id === id);
+    if (!t) return;
+    store.removeTerminal(id);
+    set({
+      draft: { ...(state.draft ?? emptyDraft()), digits: t.code.split(""), busy: false, error: reason },
+      view: "new",
+      immersive: false,
+    });
+  },
+  /** 终端的状态或名字变了：标签和终端页跟着刷新 */
+  terminalChanged: () => set({ terminals: [...state.terminals] }),
+  /** 关闭终端标签（断开连接）。规则同 remove：关掉当前标签后显示右边的，没有就显示左边的 */
+  removeTerminal: (id: string) => {
+    const idx = state.terminals.findIndex((t) => t.id === id);
+    if (idx < 0) return;
+    state.terminals[idx].dispose();
+    const terminals = state.terminals.filter((t) => t.id !== id);
+    let { view, draft } = state;
+    if (state.sessions.length + terminals.length === 0) {
+      draft = draft ?? emptyDraft();
+      view = "new";
+    } else if (view === id) {
+      view =
+        terminals[idx]?.id ??
+        (draft ? "new" : (terminals[idx - 1]?.id ?? state.sessions[state.sessions.length - 1].id));
+    }
+    set({ terminals, view, draft });
   },
   /** 拖动标签：把会话移到第 `to` 个（只在会话之间排序） */
   move: (id: string, to: number) => {

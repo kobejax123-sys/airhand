@@ -4,6 +4,7 @@ import { ConnectView } from "./components/ConnectView";
 import { GridView } from "./components/GridView";
 import { Popouts } from "./components/PopoutView";
 import { SessionView } from "./components/SessionView";
+import { TerminalView } from "./components/TerminalView";
 import { TitleBar } from "./components/TitleBar";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
 import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast } from "./lib/actions";
@@ -52,6 +53,7 @@ function Console() {
   const t = useT();
   const view = useStore((s) => s.view);
   const sessions = useStore((s) => s.sessions);
+  const terminals = useStore((s) => s.terminals);
   const immersive = useStore((s) => s.immersive);
   const toast = useStore((s) => s.toast);
 
@@ -85,7 +87,8 @@ function Console() {
     window.addEventListener("contextmenu", noMenu);
     // 网页版：关闭或刷新标签页会断开所有会话，先让浏览器确认一下
     const confirmLeave = (e: BeforeUnloadEvent) => {
-      if (api.kind === "web" && store.get().sessions.length > 0) e.preventDefault();
+      const st = store.get();
+      if (api.kind === "web" && st.sessions.length + st.terminals.length > 0) e.preventDefault();
     };
     window.addEventListener("beforeunload", confirmLeave);
     // 全屏被系统退出（长按 Esc、系统快捷键……）时同步状态
@@ -129,9 +132,13 @@ function Console() {
           <GridView />
         ) : active ? (
           <SessionView key={active.id} s={active} />
-        ) : (
+        ) : terminals.some((x) => x.id === view) ? null : (
           <ConnectView />
         )}
+        {/* 终端标签一直挂着（只是隐藏）：切回来时内容还在，隐藏期间的输出也不丢 */}
+        {terminals.map((x) => (
+          <TerminalView key={x.id} s={x} active={x.id === view} />
+        ))}
       </main>
       <ConfirmDialog />
       {toast && (
@@ -153,6 +160,8 @@ function toastMessage(toast: Exclude<AppToast, null>, t: ReturnType<typeof useT>
       return t("menu.exportLogsEmptyHint");
     case "sameDirLogs":
       return t("menu.exportLogsSameDir");
+    case "terminalInputTooLarge":
+      return t("terminal.tooLarge");
     case "error":
       return errorText(toast.error);
   }

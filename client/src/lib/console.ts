@@ -448,7 +448,7 @@ export class ConsoleLink {
   async connect(
     code: string,
     opts: ConnectOptions,
-    view: MediaView,
+    view: MediaView | null,
     onEvent: (ev: SessionEvent) => void,
     clipboard: boolean,
   ): Promise<SessionInfo> {
@@ -456,12 +456,12 @@ export class ConsoleLink {
     const chan: Chan = { sid: null, onEvent };
     this.chans.set(ch, chan);
     // 先告诉 Worker 这个 ch 的画面画在哪里：会话的第一批数据可能比 connect 的回复先到
-    this.post({ t: "bind", ch, id: view.id });
+    if (view) this.post({ t: "bind", ch, id: view.id });
     try {
       // connect 命令是控制码、ch、剪贴板开关加上 ConnectOptions 的字段（和 Android 一样）
       const info = await this.call<SessionInfo>("connect", { ...opts, code, ch, clipboard });
       chan.sid = info.sid;
-      if (this.chans.get(ch) === chan) this.post({ t: "sid", ch, sid: info.sid });
+      if (view && this.chans.get(ch) === chan) this.post({ t: "sid", ch, sid: info.sid });
       return info;
     } catch (e) {
       this.unbind(ch);

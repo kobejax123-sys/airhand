@@ -108,6 +108,10 @@ export type Problem =
   | { kind: "kicked" }
   | { kind: "codeChanged" }
   | { kind: "sessionEnded" }
+  | { kind: "terminalDisabled" }
+  | { kind: "terminalUnsupported" }
+  | { kind: "noUserSession" }
+  | { kind: "terminalFailed" }
   // 其它
   | { kind: "noSession" }
   | { kind: "noClipboardText" }
@@ -243,6 +247,8 @@ export interface ConnectOptions {
   view?: StreamView[];
   /** 开始时要不要防窥模式：重连时带上现在的开关，对方的屏幕不会在重连的间隙里露出来；不带是不要 */
   privacy?: boolean;
+  /** 带上即终端会话（初始行列数）：对方不发画面和声音，改开 PowerShell */
+  terminal?: { cols: number; rows: number };
 }
 
 /**
@@ -349,6 +355,12 @@ export type SessionEvent =
   | { type: "clipboardFiles"; clip: number; items: FileEntry[] }
   /** 剪贴板里的文件传不了（被控端那边的、这边的）：哪个文件、为什么 */
   | { type: "fileError"; name: string; error: FileError }
+  /** 终端会话：对方的 shell 已启动 */
+  | { type: "terminalOpened"; hostname: string; os: string; version: string }
+  /** 终端会话：shell 的输出（已按 UTF-8 解码） */
+  | { type: "terminalOutput"; data: string }
+  /** 终端会话：shell 退出了，随后会话结束 */
+  | { type: "terminalExited"; code: number }
   | { type: "closed"; reason: Problem; retry: boolean };
 
 export type MouseButton = "left" | "right" | "middle" | "back" | "forward";
@@ -394,7 +406,10 @@ export type Command =
   | { cmd: "clipboardCleared"; sid: number }
   /** 收到了第 seq 帧画面（累积确认；控制台的 Worker 收到画面时自己发，走二进制，见 ack.ts） */
   | { cmd: "ack"; sid: number; seq: number; stream?: number }
-  | { cmd: "disconnect"; sid: number };
+  | { cmd: "disconnect"; sid: number }
+  /** 终端会话的键盘输入；UTF-8 超过 1 MiB 的整条被拒绝 */
+  | { cmd: "terminalInput"; sid: number; data: string }
+  | { cmd: "terminalResize"; sid: number; cols: number; rows: number };
 
 /** 桌面版的弹出窗口（Tauri 窗口，按 label 找到它，见 src-tauri/src/popout.rs） */
 export interface PopoutFrames {
@@ -417,12 +432,12 @@ export interface Backend {
   view(canvas: HTMLCanvasElement, out: ViewOutput): MediaView;
   /**
    * 连接。`opts`：重连凭证、记下的对方公钥、配对码、开始时的画质和声音（见 ConnectOptions）；
-   * `view`：画面和声音交给它；`onEvent`：会话事件；`clipboard`：开始时是否同步剪贴板
+   * `view`：画面和声音交给它（终端会话没有，为 null）；`onEvent`：会话事件；`clipboard`：开始时是否同步剪贴板
    */
   connect(
     code: string,
     opts: ConnectOptions,
-    view: MediaView,
+    view: MediaView | null,
     onEvent: (ev: SessionEvent) => void,
     clipboard: boolean,
   ): Promise<SessionInfo>;
@@ -548,6 +563,14 @@ export interface WindowFrame {
 export const api: Backend = isTauri() ? tauriBackend() : webBackend();
 
 /** Rust 命令失败时返回的是 Problem；其它异常（例如前端自己抛出的）包装成 failed */
+/** 这些问题要用户输入配对码（对方的身份变了也是：重新配对才认新的身份） */
+export const PAIRING_PROBLEMS: ReadonlySet<string> = new Set([
+  "pairingRequired",
+  "pairingFailed",
+  "pairingUnavailable",
+  "hostKeyChanged",
+]);
+
 export function toProblem(e: unknown): Problem {
   if (typeof e === "object" && e !== null && typeof (e as { kind?: unknown }).kind === "string") return e as Problem;
   return { kind: "failed", detail: e instanceof Error ? e.message : String(e) };

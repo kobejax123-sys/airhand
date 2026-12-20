@@ -62,6 +62,15 @@ export const IconMonitor = (p: P) =>
       <path d="M8 20.5h8M12 16.5v4" />
     </>,
   );
+/** 终端 */
+export const IconTerminal = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="2.5" y="4" width="19" height="16" rx="2.2" />
+      <path d="M6.5 9l3 3-3 3M12 15h5" />
+    </>,
+  );
 /** 截屏（把当前远端画面存成本地图片） */
 export const IconCamera = (p: P) =>
   base(

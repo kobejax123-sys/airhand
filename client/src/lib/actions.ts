@@ -3,7 +3,8 @@ import { api, toProblem, type QualitySettings, type SavedDevice } from "./api";
 import * as devices from "./devices";
 import { OS } from "./platform";
 import { RemoteSession } from "./session";
-import { emptyDraft, store } from "./store";
+import { activeCount, emptyDraft, store } from "./store";
+import { TerminalSession } from "./terminal";
 
 export { fmtCode } from "./devices";
 
@@ -63,17 +64,43 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   }
 }
 
+/**
+ * 打开控制码为 `code` 的电脑的终端：新建连接标签变成终端标签，界面量好行列数后再连（见 TerminalView）。
+ * 我的设备里有就带上记着的公钥和重连凭证；连上后记进我的设备（不改记着的画质）
+ */
+export function openTerminal(code: string, opts: OpenOptions = {}): void {
+  const saved = store.get().devices.find((d) => d.code === code);
+  const t = new TerminalSession(api, code, {
+    hostKey: saved?.hostKey ?? null,
+    resume: saved?.resume ?? null,
+    pairing: opts.pairing ?? null,
+  });
+  t.onConnected = (info) =>
+    setDevices(
+      devices.remember(
+        store.get().devices,
+        { code, name: info.hostName, os: info.hostOs, resume: info.resume, quality: null, hostKey: info.hostKey },
+        Date.now(),
+      ),
+    );
+  t.onChange = store.terminalChanged;
+  t.onPairing = (reason) => store.terminalNeedsPairing(t.id, reason);
+  t.onTooLarge = () => store.showToast({ kind: "terminalInputTooLarge" });
+  store.addTerminal(t);
+}
+
 /** 关闭新建连接标签（正在连接就放弃） */
 export function closeDraft() {
   const st = store.get();
-  if (!st.draft || st.sessions.length === 0) return;
+  if (!st.draft || st.sessions.length + st.terminals.length === 0) return;
   pending = null;
   store.closeDraft();
 }
 
-/** 关闭标签：会话标签 = 断开连接，新建连接标签 = 放弃输入 */
+/** 关闭标签：会话、终端标签 = 断开连接，新建连接标签 = 放弃输入 */
 export function closeTab(view: string) {
   if (view === "new") closeDraft();
+  else if (store.get().terminals.some((t) => t.id === view)) store.removeTerminal(view);
   else if (view !== "grid") store.remove(view);
 }
 
@@ -173,8 +200,7 @@ export function resetDraft() {
 
 // ── 关闭控制台 / 切换为被控端 ──
 
-/** 还连着（或者在等、在重连）的会话数：为 0 时关闭控制台不会丢掉什么，不用问 */
-const activeSessions = () => store.get().sessions.filter((s) => s.state !== "closed").length;
+const activeSessions = () => activeCount(store.get());
 
 /**
  * 窗口要关闭了（标题栏的关闭按钮、任务栏、Alt+F4、macOS 的红灯，见 App 里的 onCloseRequested）：
