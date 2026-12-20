@@ -420,6 +420,14 @@ export interface PopoutFrames {
   close(label: string): Promise<void>;
 }
 
+export type TerminalWindowEvent =
+  | { kind: "ready" | "resize"; cols: number; rows: number }
+  | { kind: "input"; data: string };
+
+export type TerminalWindowDisplay =
+  | { kind: "output"; data: string }
+  | { kind: "finish"; message: string | null };
+
 /** 控制台与控制端服务之间的通道。会话的部分两种运行方式共用（console.ts 的 ConsoleLink） */
 export interface Backend {
   /** desktop = 桌面版（Tauri 窗口）；web = 网页版（浏览器） */
@@ -445,6 +453,11 @@ export interface Backend {
   onHostOnline(cb: (code: number) => void): () => void;
   /** 对会话的操作（画面的确认由 Worker 在收到画面时自己发） */
   command(c: Command): Promise<void>;
+  /** Windows 的独立 PowerShell 窗口，关闭时 open 返回 */
+  terminalWindow?: {
+    open(id: string, title: string, connecting: string, onEvent: (event: TerminalWindowEvent) => void): Promise<void>;
+    write(id: string, display: TerminalWindowDisplay): void;
+  };
   /** 控制台上报视频首帧解出与解码耗时给控制端日志 */
   reportDecode?(entry: {
     sid: number;

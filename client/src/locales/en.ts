@@ -25,6 +25,7 @@ const en: Record<MsgKey, Msg> = {
   "terminal.exited": "Exited (code {code})",
   "terminal.reconnect": "Reconnect",
   "terminal.tooLarge": "The pasted text is larger than 1 MiB and wasn't sent",
+  "terminal.pressEnter": "Press Enter to close this window.",
   "window.minimize": "Minimize",
   "window.maximize": "Maximize",
   "window.restore": "Restore down",

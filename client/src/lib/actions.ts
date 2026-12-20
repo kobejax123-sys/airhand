@@ -1,6 +1,8 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭控制台 / 切换为被控端（先确认）、全屏。
-import { api, toProblem, type QualitySettings, type SavedDevice } from "./api";
+import { api, PAIRING_PROBLEMS, toProblem, type QualitySettings, type SavedDevice } from "./api";
 import * as devices from "./devices";
+import { t as tr } from "./i18n";
+import { problemText } from "./messages";
 import { OS } from "./platform";
 import { RemoteSession } from "./session";
 import { activeCount, emptyDraft, store } from "./store";
@@ -65,7 +67,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
 }
 
 /**
- * 打开控制码为 `code` 的电脑的终端：新建连接标签变成终端标签，界面量好行列数后再连（见 TerminalView）。
+ * Windows 桌面版打开本机 PowerShell 窗口，其余控制台在标签里显示终端。
  * 我的设备里有就带上记着的公钥和重连凭证；连上后记进我的设备（不改记着的画质）
  */
 export function openTerminal(code: string, opts: OpenOptions = {}): void {
@@ -83,10 +85,59 @@ export function openTerminal(code: string, opts: OpenOptions = {}): void {
         Date.now(),
       ),
     );
+  if (OS === "win" && api.terminalWindow) {
+    const name = saved ? devices.deviceTitle(saved) : devices.fmtCode(code);
+    void openTerminalWindow(t, tr("terminal.tab", { name }), api.terminalWindow);
+    return;
+  }
   t.onChange = store.terminalChanged;
   t.onPairing = (reason) => store.terminalNeedsPairing(t.id, reason);
   t.onTooLarge = () => store.showToast({ kind: "terminalInputTooLarge" });
   store.addTerminal(t);
+}
+
+async function openTerminalWindow(
+  windowSession: TerminalSession,
+  title: string,
+  window: NonNullable<typeof api.terminalWindow>,
+) {
+  const id = windowSession.id;
+  const output = (data: string) => window.write(id, { kind: "output", data });
+  windowSession.onOutput = output;
+  windowSession.onTooLarge = () => output(`\r\n${tr("terminal.tooLarge")}\r\n`);
+  windowSession.onChange = () => {
+    const state = windowSession.state;
+    if (state.kind === "closed" && PAIRING_PROBLEMS.has(state.reason.kind)) {
+      store.showTerminalPairing(windowSession.code, state.reason);
+      window.write(id, { kind: "finish", message: null });
+    } else if (state.kind === "closed" || state.kind === "exited") {
+      const reason = state.kind === "closed" ? problemText(state.reason) : tr("terminal.exited", { code: state.code });
+      window.write(id, { kind: "finish", message: `\r\n${reason}\r\n${tr("terminal.pressEnter")}` });
+    }
+  };
+  let ready = false;
+  store.changeTerminalWindows(1);
+  try {
+    await window.open(id, title, tr("terminal.connecting"), (event) => {
+      switch (event.kind) {
+        case "ready":
+          ready = true;
+          void windowSession.open(event.cols, event.rows);
+          break;
+        case "resize":
+          windowSession.resize(event.cols, event.rows);
+          break;
+        case "input":
+          windowSession.input(event.data);
+          break;
+      }
+    });
+  } catch (error) {
+    if (!ready) store.showToast({ kind: "error", error });
+  } finally {
+    windowSession.dispose();
+    store.changeTerminalWindows(-1);
+  }
 }
 
 /** 关闭新建连接标签（正在连接就放弃） */

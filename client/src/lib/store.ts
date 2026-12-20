@@ -53,6 +53,7 @@ interface State {
   sessions: RemoteSession[];
   /** 终端标签（排在会话标签后面） */
   terminals: TerminalSession[];
+  terminalWindows: number;
   view: View;
   /** 新建连接标签（总在会话和终端标签后面）；没有会话和终端时一定有 */
   draft: Draft | null;
@@ -125,6 +126,7 @@ export const emptyDraft = (): Draft => ({
 let state: State = {
   sessions: [],
   terminals: [],
+  terminalWindows: 0,
   view: "new",
   draft: emptyDraft(),
   recent: [],
@@ -170,7 +172,8 @@ export const showGrid = (st: State) => st.sessions.length >= 2 || (st.view === "
 /** 还连着（或者在等、在重连）的会话和终端数：为 0 时关闭控制台不会丢掉什么，不用问 */
 export const activeCount = (st: State) =>
   st.sessions.filter((s) => s.state !== "closed").length +
-  st.terminals.filter((t) => t.state.kind === "open" || t.state.kind === "connecting").length;
+  st.terminals.filter((t) => t.state.kind === "open" || t.state.kind === "connecting").length +
+  st.terminalWindows;
 
 /**
  * 给用户看的服务器状态：连不上之后在重试的，连上之前都算离线（不在「离线」和「连接中」之间来回跳）；
@@ -321,12 +324,16 @@ export const store = {
     const t = state.terminals.find((x) => x.id === id);
     if (!t) return;
     store.removeTerminal(id);
+    store.showTerminalPairing(t.code, reason);
+  },
+  showTerminalPairing: (code: string, reason: Problem) => {
     set({
-      draft: { ...(state.draft ?? emptyDraft()), digits: t.code.split(""), busy: false, error: reason },
+      draft: { ...(state.draft ?? emptyDraft()), digits: code.split(""), busy: false, error: reason },
       view: "new",
       immersive: false,
     });
   },
+  changeTerminalWindows: (delta: number) => set({ terminalWindows: state.terminalWindows + delta }),
   /** 终端的状态或名字变了：标签和终端页跟着刷新 */
   terminalChanged: () => set({ terminals: [...state.terminals] }),
   /** 关闭终端标签（断开连接）。规则同 remove：关掉当前标签后显示右边的，没有就显示左边的 */

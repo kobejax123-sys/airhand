@@ -70,7 +70,7 @@ export class TerminalSession {
           terminal: { cols, rows },
         },
         null,
-        (ev) => gen === this.gen && this.event(ev),
+        (ev) => !this.disposed && gen === this.gen && this.event(ev),
         false,
       );
       if (this.disposed || gen !== this.gen) return void this.backend.command({ cmd: "disconnect", sid: info.sid });
@@ -79,7 +79,7 @@ export class TerminalSession {
       this.onConnected(info);
       this.onChange();
     } catch (e) {
-      if (gen !== this.gen || this.state.kind === "exited") return;
+      if (this.disposed || gen !== this.gen || this.state.kind === "exited") return;
       const reason = toProblem(e);
       this.setState({ kind: "closed", reason });
       if (PAIRING_PROBLEMS.has(reason.kind)) this.onPairing(reason);

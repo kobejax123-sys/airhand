@@ -10,7 +10,9 @@
 //! * ConPTY 的三个函数用 `GetProcAddress` 取：Windows 10 1809 之前没有，静态导入的话整个程序都起不来；
 //! * 三个线程：读输出、写输入、等进程退出。shell 退出后关掉伪控制台（辅助进程退出），读线程随后读到 EOF、关闭输出队列。
 
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use airhand_link::host::terminal::{INPUT_QUEUE, OUTPUT_QUEUE};
@@ -331,25 +333,45 @@ unsafe fn start(api: &'static ConPtyApi, size: TermSize) -> Result<Started> {
         si.StartupInfo.hStdOutput = INVALID_HANDLE_VALUE;
         si.StartupInfo.hStdError = INVALID_HANDLE_VALUE;
 
-        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        let mut cmd = wide(&format!(
-            "\"{root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoLogo"
-        ));
         let dir = std::env::var_os("USERPROFILE").map(|d| wide(&d.to_string_lossy()));
-        let mut pi = PROCESS_INFORMATION::default();
-        CreateProcessW(
-            PCWSTR::null(),
-            Some(PWSTR(cmd.as_mut_ptr())),
-            None,
-            None,
-            false,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
-            None,
-            dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
-            &si.StartupInfo,
-            &mut pi,
-        )
-        .context("CreateProcessW")?;
+        let create_shell = |exe: &Path| -> windows::core::Result<PROCESS_INFORMATION> {
+            let mut command = OsString::from("\"");
+            command.push(exe);
+            command.push("\" -NoLogo");
+            let exe: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
+            let mut command: Vec<_> = command.encode_wide().chain([0]).collect();
+            let mut pi = PROCESS_INFORMATION::default();
+            CreateProcessW(
+                PCWSTR(exe.as_ptr()),
+                Some(PWSTR(command.as_mut_ptr())),
+                None,
+                None,
+                false,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
+                None,
+                dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
+                &si.StartupInfo,
+                &mut pi,
+            )?;
+            Ok(pi)
+        };
+        // 在登录用户的环境里查找。应用执行别名也可能存在但无法启动，继续试下一个。
+        let modern_shell = crate::powershell::pwsh_candidates()
+            .find_map(|exe| match create_shell(&exe) {
+                Ok(pi) => Some(pi),
+                Err(e) => {
+                    warn!(path = %exe.display(), "could not start pwsh: {e}");
+                    None
+                }
+            });
+        let pi = match modern_shell {
+            Some(pi) => pi,
+            None => {
+                let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+                let exe = PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+                create_shell(&exe).context("CreateProcessW")?
+            }
+        };
         Ok(Started {
             shell,
             console,

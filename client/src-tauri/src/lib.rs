@@ -33,9 +33,12 @@ mod logging;
 #[cfg(target_os = "macos")]
 mod login_item;
 mod popout;
+#[cfg(windows)]
+mod powershell;
 mod single_instance;
 pub mod status;
 mod sysinfo;
+mod terminal_window;
 mod tray;
 #[cfg(target_os = "macos")]
 mod uninstall;
@@ -591,6 +594,7 @@ fn on_console_destroyed(app: &AppHandle) {
     }
     // 弹出窗口里的画面是控制台画的，控制台没了它们也就没用了
     popout::close_all(app);
+    app.state::<terminal_window::Windows>().close_all();
     #[cfg(target_os = "macos")]
     {
         // 全屏中被关掉时菜单栏和程序坞还藏着
@@ -1094,6 +1098,13 @@ async fn switch_to_host(app: AppHandle) -> Result<(), Problem> {
 // ───────────────────────────── 入口 ─────────────────────────────
 
 pub fn run() {
+    #[cfg(windows)]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--terminal-console")
+    {
+        std::process::exit(terminal_window::run_console());
+    }
     // Windows：安装程序给卸载程序的环境变量不往下传（见 winsvc::forget_installer_env）
     #[cfg(windows)]
     winsvc::forget_installer_env();
@@ -1185,6 +1196,7 @@ pub fn run() {
             service_mode,
             console: Default::default(),
         })
+        .manage(terminal_window::Windows::default())
         // 控制台的麦克风（把本机的麦克风发给对方，见 client/src/lib/mic.ts）：用户在连接里打开了才会用到，
         // 直接允许，不再弹 WebView 自己的询问（控制台的数据目录是临时的，不然每次打开控制台都要问一遍）
         .on_permission_request(|_, kind| match kind {
@@ -1193,6 +1205,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             console_url,
+            terminal_window::open_terminal_window,
+            terminal_window::write_terminal_window,
             set_language,
             set_theme,
             set_enhance,

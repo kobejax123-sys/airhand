@@ -3,7 +3,7 @@
 // 会话和网页版一样走 WebSocket（console.ts）：连的是本程序只监听 127.0.0.1 的服务，地址由 `console_url` 命令给出，
 // 带着随机令牌（见 src-tauri/src/console.rs）。窗口、语言、我的设备这些还是 Tauri 的命令和事件。
 // 剪贴板由 Rust 同步这台电脑的。
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
@@ -15,6 +15,8 @@ import type {
   SavedDevice,
   ServerConfig,
   ServerSettings,
+  TerminalWindowDisplay,
+  TerminalWindowEvent,
   WindowFrame,
 } from "../api";
 import { ConsoleLink } from "../console";
@@ -66,6 +68,16 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly frame = windowFrame();
   readonly popouts = popoutFrames;
   readonly serverSettings = serverSettings;
+  readonly terminalWindow = {
+    open: (id: string, title: string, connecting: string, onEvent: (event: TerminalWindowEvent) => void) =>
+      invoke<void>("open_terminal_window", { id, title, connecting, events: new Channel(onEvent) }),
+    write: (id: string, display: TerminalWindowDisplay) => {
+      void invoke("write_terminal_window", { id, display }).catch(() => {});
+      if (display.kind === "finish" && display.message === null) {
+        void getCurrentWindow().setFocus().catch(() => {});
+      }
+    },
+  };
 
   constructor() {
     super(() => invoke<string>("console_url"));

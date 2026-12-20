@@ -324,14 +324,15 @@ Keeps the people at the remote computer from seeing what you do: all of its moni
 
 ### Remote terminal
 
-Use the remote Windows computer's PowerShell without opening the remote screen. Type the control code on the New connection page and click **Open terminal**, or hover over the computer in My devices and click its terminal button. The terminal opens in its own tab, titled "name · Terminal"; you can open several for the same computer. The remote computer has to tick **Allow remote terminal** in its tray menu first (off by default).
+Use the remote Windows computer's PowerShell without opening the remote screen. Type the control code on the New connection page and click **Open terminal**, or hover over the computer in My devices and click its terminal button. The Windows desktop app opens a local PowerShell window, and the commands you type there run on the remote computer; the web console and the macOS and Linux desktop apps open the terminal in its own tab, titled "name · Terminal". You can open several for the same computer. The remote computer has to tick **Allow remote terminal** in its tray menu first (off by default).
 
 - Ticking and unticking take effect immediately, with no restart (saved as `terminal` in `config.toml`); unticking disconnects open terminals within a second. While it's off the console says "Remote terminal is turned off on the remote computer"
 - PowerShell runs as the user signed in on the remote computer, with ordinary rights (not administrator, not SYSTEM). If nobody is signed in the console says "No user is signed in on the remote computer"
-- Typing `exit` shows the exit code at the bottom. Closing the tab, losing the connection or being disconnected by the remote computer ends the remote PowerShell together with the programs started from it
-- There's no automatic reconnect and PowerShell isn't kept after a disconnect: click **Reconnect** at the bottom to start a new one
-- The first connection to a computer needs the pairing code, just like the remote screen: the tab turns back into the New connection page with a "Pairing code" field; fill it in and click **Open terminal** again
-- Copy and paste use this computer's clipboard: Ctrl+C copies when text is selected and interrupts the command as usual when nothing is; Ctrl+V pastes, up to 1 MiB at a time; Ctrl+Shift+C and Ctrl+Shift+V work too; right-click copies when text is selected and pastes otherwise. On a Mac use ⌘C and ⌘V
+- If PowerShell 7 is installed on the remote computer (`pwsh.exe` in its default location or on the signed-in user's PATH) it is used, otherwise the Windows PowerShell that comes with Windows. The Windows desktop app picks the local PowerShell for its window the same way
+- Typing `exit` shows the exit code. Closing the window or tab, losing the connection or being disconnected by the remote computer ends the remote PowerShell together with the programs started from it; afterwards press Enter to close the window
+- There's no automatic reconnect and PowerShell isn't kept after a disconnect: for the window, go back to Airhand and click **Open terminal** again; in a tab, click **Reconnect** at the bottom
+- The first connection to a computer needs the pairing code, just like the remote screen: the console goes back to the New connection page with a "Pairing code" field; fill it in and click **Open terminal** again
+- Copy and paste use this computer's clipboard. The window works like any PowerShell window. In a tab: Ctrl+C copies when text is selected and interrupts the command as usual when nothing is; Ctrl+V pastes, up to 1 MiB at a time; Ctrl+Shift+C and Ctrl+Shift+V work too; right-click copies when text is selected and pastes otherwise. On a Mac use ⌘C and ⌘V
 - If the remote computer runs macOS, Linux or Android, the console says "The remote system doesn't support remote terminal"
 
 ## Language

@@ -27,6 +27,7 @@ export default {
   "terminal.exited": "已退出（代码 {code}）",
   "terminal.reconnect": "重新连接",
   "terminal.tooLarge": "粘贴的内容超过 1 MiB，没有发送",
+  "terminal.pressEnter": "按 Enter 关闭窗口。",
   "window.minimize": "最小化",
   "window.maximize": "最大化",
   "window.restore": "向下还原",
