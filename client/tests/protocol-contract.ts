@@ -87,6 +87,17 @@ export const contract = {
     {
       "cmd": "disconnect",
       "sid": 3
+    },
+    {
+      "cmd": "terminalInput",
+      "data": "dir\r",
+      "sid": 3
+    },
+    {
+      "cmd": "terminalResize",
+      "cols": 120,
+      "rows": 30,
+      "sid": 3
     }
   ],
   "connectOptions": {

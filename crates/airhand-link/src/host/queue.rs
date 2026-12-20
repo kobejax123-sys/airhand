@@ -78,7 +78,9 @@ impl Place {
             // 麦克风、防窥模式的状态很少变，跟在 Hello 后面按顺序发
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
-            | HostMsg::Files(_) => queued(None),
+            | HostMsg::Files(_)
+            // 终端的输出、退出必须按顺序到，不能合并
+            | HostMsg::Terminal(_) => queued(None),
         }
     }
 

@@ -8,11 +8,11 @@
 //! 这个测试检查文件和 Rust 的实现一致；另外两边的测试（`npm test`、`./gradlew testDebugUnitTest`）读同一个文件。
 //! 改了格式之后用 `AIRHAND_UPDATE_FIXTURES=1 cargo test -p airhand-link --test protocol` 重新生成，再让另外两边跟上。
 
-use airhand_link::controller::{Command, ConnectOptions};
+use airhand_link::controller::{Command, ConnectOptions, SessionEvent};
 use airhand_proto::media::{self, AudioHeader, CursorSlot, CursorState, VideoHeader};
 use airhand_proto::session::{
     Codec, CursorShape, CursorVisibility, InputEvent, MouseButton, QualitySettings, StreamView,
-    SystemAction, TouchPhase,
+    SystemAction, TermSize, TouchPhase,
 };
 use serde_json::{Value, json};
 
@@ -159,6 +159,22 @@ fn commands() -> Vec<(Value, Command)> {
             json!({ "cmd": "disconnect", "sid": 3 }),
             Command::Disconnect { sid: 3 },
         ),
+        // 远程终端（只有桌面版、网页版控制台用）
+        (
+            json!({ "cmd": "terminalInput", "sid": 3, "data": "dir\r" }),
+            Command::TerminalInput {
+                sid: 3,
+                data: "dir\r".into(),
+            },
+        ),
+        (
+            json!({ "cmd": "terminalResize", "sid": 3, "cols": 120, "rows": 30 }),
+            Command::TerminalResize {
+                sid: 3,
+                cols: 120,
+                rows: 30,
+            },
+        ),
     ]
 }
 
@@ -182,6 +198,7 @@ fn connect_options() -> (Value, ConnectOptions) {
             audio: true,
             view: Vec::new(),
             privacy: true,
+            terminal: None,
         },
     )
 }
@@ -395,6 +412,19 @@ fn json_shapes_roundtrip() {
     assert_eq!(
         serde_json::from_value::<ConnectOptions>(json!({})).unwrap(),
         ConnectOptions::default()
+    );
+    // 远程终端：带 terminal 的是终端会话
+    assert_eq!(
+        serde_json::from_value::<ConnectOptions>(json!({ "terminal": { "cols": 80, "rows": 24 } }))
+            .unwrap(),
+        ConnectOptions {
+            terminal: Some(TermSize { cols: 80, rows: 24 }),
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(SessionEvent::TerminalOutput { data: "hi".into() }).unwrap(),
+        json!({ "type": "terminalOutput", "data": "hi" })
     );
 }
 

@@ -507,6 +507,10 @@
     <string name="problem_kicked">The other side disconnected you</string>
     <string name="problem_code_changed">The other side changed its control code</string>
     <string name="problem_session_ended">The session ended</string>
+    <string name="problem_terminal_disabled">Remote terminal is turned off on the remote computer</string>
+    <string name="problem_terminal_unsupported">The remote system doesn\'t support remote terminal</string>
+    <string name="problem_no_user_session">No user is signed in on the remote computer</string>
+    <string name="problem_terminal_failed">The remote terminal failed to start</string>
     <string name="problem_no_session">The session doesn\'t exist anymore</string>
     <string name="problem_no_clipboard_text">There\'s no text on the clipboard</string>
     <string name="problem_failed">Something went wrong: %1$s</string>

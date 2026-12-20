@@ -226,6 +226,9 @@ pub struct ControllerIntro {
     /// 重连时带上，被控端就不会在重连的间隙里把本机屏幕露出来。false 时不写进线上的数组
     #[cbor(n(6), skip_if = "crate::session::is_false")]
     pub privacy: bool,
+    /// 有值即终端会话（初始行列数）：被控端不采集画面和声音，改开 shell。`None` 时不写进线上的数组
+    #[cbor(n(7), skip_if = "Option::is_none")]
+    pub terminal: Option<crate::session::TermSize>,
 }
 
 /// 被控端的决定（加密，见 [`HandshakeReply::verdict`]）。

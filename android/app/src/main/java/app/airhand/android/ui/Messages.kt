@@ -47,6 +47,10 @@ object Messages {
         "kicked" -> R.string.problem_kicked
         "codeChanged" -> R.string.problem_code_changed
         "sessionEnded" -> R.string.problem_session_ended
+        "terminalDisabled" -> R.string.problem_terminal_disabled
+        "terminalUnsupported" -> R.string.problem_terminal_unsupported
+        "noUserSession" -> R.string.problem_no_user_session
+        "terminalFailed" -> R.string.problem_terminal_failed
         "noSession" -> R.string.problem_no_session
         "noClipboardText" -> R.string.problem_no_clipboard_text
         "failed" -> R.string.problem_failed

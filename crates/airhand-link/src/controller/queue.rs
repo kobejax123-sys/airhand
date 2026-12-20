@@ -18,7 +18,7 @@ use crate::queue::{Item, Limit, Mail, Mailbox};
 use crate::transport::Frames;
 use airhand_proto::{
     framing,
-    session::{ControllerMsg, INPUT_MAX_AGE, InputEvent},
+    session::{ControllerMsg, INPUT_MAX_AGE, InputEvent, MAX_TERMINAL_CHUNK, TermIn},
 };
 use bytes::Bytes;
 use std::sync::Arc;
@@ -204,6 +204,18 @@ impl Sender {
         Ok(())
     }
 
+    /// 终端输入：超过 [`super::MAX_TERMINAL_INPUT`] 的整条不要（排进去会把命令队列挤满、会话断开），
+    /// 其余按 [`MAX_TERMINAL_CHUNK`] 切块（不必对齐字符，被控端原样写进 shell）
+    pub fn terminal_input(&self, data: &str) -> Result<(), Problem> {
+        if data.len() > super::MAX_TERMINAL_INPUT {
+            return Err(Problem::failed("terminal input too large"));
+        }
+        for chunk in data.as_bytes().chunks(MAX_TERMINAL_CHUNK) {
+            self.send_one(ControllerMsg::Terminal(TermIn::Input(chunk.to_vec())))?;
+        }
+        Ok(())
+    }
+
     /// 队列失败了（排满了不能丢的命令）
     pub fn failed(&self) -> bool {
         self.0.failed.load(Ordering::Relaxed)
@@ -349,6 +361,23 @@ mod tests {
         after: 0,
         stream: 0,
     };
+
+    #[test]
+    fn oversized_terminal_input_is_rejected() {
+        let (tx, _rx) = channel();
+        let too_big = "x".repeat(crate::controller::MAX_TERMINAL_INPUT + 1);
+        assert!(tx.terminal_input(&too_big).is_err());
+        assert!(queued(&tx).is_empty());
+        tx.terminal_input(&"y".repeat(40 * 1024)).unwrap();
+        let sizes: Vec<usize> = queued(&tx)
+            .iter()
+            .map(|m| match m {
+                ControllerMsg::Terminal(TermIn::Input(b)) => b.len(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(sizes, [16 * 1024, 16 * 1024, 8 * 1024]);
+    }
 
     #[test]
     fn large_text_batches_keep_order_and_fit_the_control_lane() {

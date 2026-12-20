@@ -10,7 +10,8 @@
 use std::sync::Arc;
 
 use airhand_link::host::{
-    Acks, Admitted, Encoded, Outbox, Platform, Request, SendError, Senders, Start, serve,
+    Acks, Admitted, Encoded, NoTerminal, Outbox, Platform, Request, SendError, Senders, Start,
+    serve,
 };
 use airhand_proto::SessionLane;
 use airhand_proto::session::{HostHello, HostMsg, InputEvent, Notice};
@@ -30,6 +31,7 @@ pub async fn run(inc: Incoming, shared: Arc<Shared>) -> Result<()> {
     serve(
         inc,
         &*shared,
+        &NoTerminal,
         video::QUEUE,
         audio::QUEUE,
         move |admitted, senders| {
@@ -209,6 +211,8 @@ impl Platform for Phone {
             Request::Mic(_) => {}
             // 手机没有防窥模式：不发 HostMsg::Privacy，控制端不会显示这个开关
             Request::Privacy(_) => {}
+            // 终端会话不经过平台（见 airhand_link::host::terminal）
+            Request::TerminalInput(_) | Request::TerminalResize(_) => {}
         }
         Ok(())
     }
@@ -361,6 +365,7 @@ mod tests {
                 audio: false,
                 view: Vec::new(),
                 privacy: false,
+                terminal: None,
             },
         ));
         let lists = |host: &Host| -> Vec<serde_json::Value> {

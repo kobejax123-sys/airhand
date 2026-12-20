@@ -26,6 +26,7 @@ pub mod pairing;
 pub mod queue;
 pub mod session;
 mod streams;
+pub mod terminal;
 mod write;
 
 use std::future::Future;
@@ -59,6 +60,7 @@ pub use session::{
     Senders, Start, resolve_view, serve,
 };
 pub use streams::{Admitted, ControllerReceiver, HostStreams, Writer};
+pub use terminal::{HostIdentity, NoTerminal, Pty, PtyControl, TerminalError, TerminalHost};
 
 /// 本机用户的命令（托盘菜单、Android 的界面）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

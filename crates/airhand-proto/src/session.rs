@@ -237,6 +237,68 @@ pub enum HostMsg {
         #[cbor(n(1), default)]
         rtt_ms: Option<f32>,
     },
+    /// 终端会话的输出与状态（见 [`TermOut`]）。走控制通道：输出、退出、`Bye` 按发出的顺序到达
+    #[n(16)]
+    Terminal(#[n(0)] TermOut),
+}
+
+/// 终端的行列数。合法范围 1..=[`TermSize::MAX`]，被控端收到后截到范围内。JSON（界面传来的）是 camelCase
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TermSize {
+    #[n(0)]
+    pub cols: u16,
+    #[n(1)]
+    pub rows: u16,
+}
+
+impl TermSize {
+    pub const MAX: u16 = 1000;
+
+    pub fn clamped(self) -> Self {
+        Self {
+            cols: self.cols.clamp(1, Self::MAX),
+            rows: self.rows.clamp(1, Self::MAX),
+        }
+    }
+}
+
+/// 终端会话里一条输入或输出的数据最多这么多字节（控制端切块输入，被控端切块输出）
+pub const MAX_TERMINAL_CHUNK: usize = 16 * 1024;
+
+/// 控制端 → 被控端的终端消息
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
+pub enum TermIn {
+    /// 键盘输入，原样写进 shell，不超过 [`MAX_TERMINAL_CHUNK`]
+    #[n(0)]
+    Input(#[cbor(n(0), with = "minicbor::bytes")] Vec<u8>),
+    /// 终端改大小
+    #[n(1)]
+    Resize(#[n(0)] TermSize),
+}
+
+/// 被控端 → 控制端的终端消息
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
+pub enum TermOut {
+    /// shell 已启动
+    #[n(0)]
+    Opened {
+        #[n(0)]
+        hostname: String,
+        #[n(1)]
+        os: String,
+        #[n(2)]
+        version: String,
+    },
+    /// shell 的输出（字节，不假设编码），不超过 [`MAX_TERMINAL_CHUNK`]
+    #[n(1)]
+    Output(#[cbor(n(0), with = "minicbor::bytes")] Vec<u8>),
+    /// shell 退出了，随后会话结束
+    #[n(2)]
+    Exited {
+        #[n(0)]
+        code: u32,
+    },
 }
 
 open_enum! {
@@ -316,7 +378,8 @@ impl HostMsg {
             | HostMsg::Direct(_)
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
-            | HostMsg::MediaPath { .. } => SessionLane::Control,
+            | HostMsg::MediaPath { .. }
+            | HostMsg::Terminal(_) => SessionLane::Control,
         }
     }
 }
@@ -402,6 +465,14 @@ open_enum! {
         /// 被控端的用户更换了控制码（所有控制端随之断开）
         CodeChanged = 1 => "codeChanged",
         // 2–4：以前请本机用户同意时的拒绝 / 没人回答 / 请求太多，已经去掉了，编号不再用
+        /// 被控端没有打开"允许远程终端"
+        TerminalDisabled = 5 => "terminalDisabled",
+        /// 被控端的平台（或系统版本）不支持远程终端
+        TerminalUnsupported = 6 => "terminalUnsupported",
+        /// 被控端没有用户登录，开不了终端
+        NoUserSession = 7 => "noUserSession",
+        /// 被控端启动终端失败（详情只写被控端日志）
+        TerminalFailed = 8 => "terminalFailed",
     }
 }
 
@@ -696,6 +767,9 @@ pub enum ControllerMsg {
         #[n(0)]
         on: bool,
     },
+    /// 终端会话的输入（见 [`TermIn`]）。走控制通道
+    #[n(14)]
+    Terminal(#[n(0)] TermIn),
 }
 
 impl ControllerMsg {
@@ -712,7 +786,8 @@ impl ControllerMsg {
             | Self::Audio { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
-            | Self::Privacy { .. } => SessionLane::Control,
+            | Self::Privacy { .. }
+            | Self::Terminal(_) => SessionLane::Control,
         }
     }
 }

@@ -18,7 +18,7 @@ use crate::transport::write_lane;
 use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
     ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer, DisplayInfo, HostMsg,
-    MicState, Notice, Platform, PrivacyState, REPORT_EVERY, SystemAction, VideoReport,
+    MicState, Notice, Platform, PrivacyState, REPORT_EVERY, SystemAction, TermOut, VideoReport,
 };
 use airhand_proto::{MAX_STREAMS, SessionLane, datagram};
 use anyhow::Result;
@@ -304,6 +304,16 @@ pub enum SessionEvent {
         state: PrivacyState,
         detail: Option<String>,
     },
+    /// 终端会话：对方的 shell 已启动
+    TerminalOpened {
+        hostname: String,
+        os: String,
+        version: String,
+    },
+    /// 终端会话：shell 的输出（按 UTF-8 解码好的，切在两块之间的字符已拼好）
+    TerminalOutput { data: String },
+    /// 终端会话：shell 退出了，随后会话结束
+    TerminalExited { code: u32 },
     /// `retry=false` 表示对方主动断开，不应自动重连
     Closed { reason: Problem, retry: bool },
 }
@@ -778,6 +788,7 @@ pub(super) async fn run(
     let reporter_feedback = feedback.clone();
     let reader = async move {
         let mut cursor = super::cursor::CursorReceiver::default();
+        let mut term_out = super::utf8::Utf8Stream::new();
         let mut first_video_logged = false;
         let mut first_key_logged = false;
         loop {
@@ -977,6 +988,31 @@ pub(super) async fn run(
                 }
                 // 对方版本新增的文件消息：跳过
                 HostMsg::Files(None) => {}
+                HostMsg::Terminal(TermOut::Opened {
+                    hostname,
+                    os,
+                    version,
+                }) => {
+                    info!(sid, "the remote terminal is open");
+                    out.event(SessionEvent::TerminalOpened {
+                        hostname,
+                        os,
+                        version,
+                    })
+                    .map_err(|_| ui_closed())?;
+                }
+                HostMsg::Terminal(TermOut::Output(bytes)) => {
+                    let data = term_out.push(&bytes);
+                    if !data.is_empty() {
+                        out.event(SessionEvent::TerminalOutput { data })
+                            .map_err(|_| ui_closed())?;
+                    }
+                }
+                HostMsg::Terminal(TermOut::Exited { code }) => {
+                    info!(sid, code, "the remote terminal exited");
+                    out.event(SessionEvent::TerminalExited { code })
+                        .map_err(|_| ui_closed())?;
+                }
                 HostMsg::Bye(reason) => {
                     if let ByeReason::Unknown(n) = reason {
                         info!(

@@ -19,6 +19,19 @@ fn golden<T: Encode<()> + for<'b> Decode<'b, ()>>(value: T, expected: &str) {
     assert_eq!(framing::to_vec(&decoded), wire);
 }
 
+fn intro(privacy: bool, terminal: Option<TermSize>) -> ControllerIntro {
+    ControllerIntro {
+        version: SESSION_VERSION,
+        name: "PC".into(),
+        os: "W".into(),
+        settings: QualitySettings::default(),
+        audio: true,
+        view: vec![],
+        privacy,
+        terminal,
+    }
+}
+
 #[test]
 fn signal_and_handshake_layout() {
     golden(
@@ -57,28 +70,12 @@ fn signal_and_handshake_layout() {
         "a200000243010203",
     );
     golden(
-        ControllerIntro {
-            version: SESSION_VERSION,
-            name: "PC".into(),
-            os: "W".into(),
-            settings: QualitySettings::default(),
-            audio: true,
-            view: vec![],
-            privacy: false,
-        },
+        intro(false, None),
         "8601625043615785181e190fa0190438f500f580",
     );
     // 防窥模式：开着才写，数组多一项
     golden(
-        ControllerIntro {
-            version: SESSION_VERSION,
-            name: "PC".into(),
-            os: "W".into(),
-            settings: QualitySettings::default(),
-            audio: true,
-            view: vec![],
-            privacy: true,
-        },
+        intro(true, None),
         "8701625043615785181e190fa0190438f500f580f5",
     );
     golden(
@@ -416,5 +413,100 @@ fn stream_reports_and_quality_keep_their_wire_encoding() {
             shown: vec![0],
         },
         "820483818800616100000804f5f5008100",
+    );
+}
+
+#[test]
+fn intro_without_terminal_keeps_its_bytes() {
+    // 不带 terminal 时字节和以前一样
+    golden(
+        intro(false, None),
+        "8601625043615785181e190fa0190438f500f580",
+    );
+    golden(
+        intro(true, None),
+        "8701625043615785181e190fa0190438f500f580f5",
+    );
+}
+
+#[test]
+fn intro_with_terminal_roundtrips() {
+    for privacy in [false, true] {
+        let v = intro(privacy, Some(TermSize { cols: 80, rows: 24 }));
+        let bytes = framing::to_vec(&v);
+        assert_eq!(bytes[0], 0x88);
+        assert!(hex(&bytes).ends_with("8218501818"));
+        assert_eq!(framing::decode_known::<ControllerIntro>(&bytes).unwrap(), v);
+    }
+}
+
+#[test]
+fn terminal_messages_roundtrip_on_the_control_lane() {
+    let controller = [
+        ControllerMsg::Terminal(TermIn::Input(b"dir\r".to_vec())),
+        ControllerMsg::Terminal(TermIn::Resize(TermSize {
+            cols: 120,
+            rows: 30,
+        })),
+    ];
+    for m in controller {
+        assert_eq!(m.lane(), SessionLane::Control);
+        let wire = framing::to_vec(&m);
+        let back: ControllerMsg = framing::decode_known(&wire).unwrap();
+        assert_eq!(framing::to_vec(&back), wire);
+        assert!(matches!(back, ControllerMsg::Terminal(_)));
+    }
+    let host = [
+        HostMsg::Terminal(TermOut::Opened {
+            hostname: "PC".into(),
+            os: "Windows 11".into(),
+            version: "0.4.6".into(),
+        }),
+        HostMsg::Terminal(TermOut::Output(b"ok".to_vec())),
+        HostMsg::Terminal(TermOut::Exited { code: 7 }),
+    ];
+    for m in host {
+        assert_eq!(m.lane(), SessionLane::Control);
+        let wire = framing::to_vec(&m);
+        let back: HostMsg = framing::decode_known(&wire).unwrap();
+        assert_eq!(framing::to_vec(&back), wire);
+        assert!(matches!(back, HostMsg::Terminal(_)));
+    }
+    golden(
+        HostMsg::Terminal(TermOut::Exited { code: 7 }),
+        "82108182028107",
+    );
+    golden(
+        ControllerMsg::Terminal(TermIn::Input(b"a".to_vec())),
+        "820e818200814161",
+    );
+}
+
+#[test]
+fn terminal_bye_reasons_keep_their_numbers() {
+    let cases = [
+        (ByeReason::TerminalDisabled, "05", "terminalDisabled"),
+        (ByeReason::TerminalUnsupported, "06", "terminalUnsupported"),
+        (ByeReason::NoUserSession, "07", "noUserSession"),
+        (ByeReason::TerminalFailed, "08", "terminalFailed"),
+    ];
+    for (r, code, name) in cases {
+        assert_eq!(hex(&framing::to_vec(&r)), code);
+        assert_eq!(r.name(), Some(name));
+    }
+}
+
+#[test]
+fn term_size_is_clamped() {
+    assert_eq!(
+        TermSize {
+            cols: 0,
+            rows: 5000
+        }
+        .clamped(),
+        TermSize {
+            cols: 1,
+            rows: 1000
+        }
     );
 }

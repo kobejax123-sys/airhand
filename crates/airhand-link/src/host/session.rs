@@ -26,7 +26,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use airhand_proto::handshake::PublicKey;
-use airhand_proto::session::{ByeReason, HostMsg, InputEvent, QualitySettings, StreamView};
+use airhand_proto::session::{
+    ByeReason, HostMsg, InputEvent, QualitySettings, StreamView, TermSize,
+};
 use anyhow::{Result, bail};
 use bytes::Bytes;
 use tokio::sync::{mpsc, watch};
@@ -35,6 +37,7 @@ use tracing::{info, warn};
 
 use super::queue::Outbox;
 use super::streams::{Admitted, ControllerReceiver, HostStreams, Writer};
+use super::terminal::{TerminalHost, drive_terminal};
 
 /// 画面确认交给谁（[`Platform::acks`]）：桌面版是每一路画面的 [`crate::flow::Flow`]（[`Flows`]），Android 是画面分发。
 /// 在读任务里调用：要快，不能等什么。`stream` 是第几路画面（见 `airhand_proto::session` 的"多屏"），
@@ -292,6 +295,10 @@ pub enum Request {
     Mic(bool),
     /// 打开 / 关闭防窥模式（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
     Privacy(bool),
+    /// 终端会话的键盘输入（只交给终端会话，见 [`super::terminal`]；桌面会话的平台忽略它）
+    TerminalInput(Bytes),
+    /// 终端会话改大小（已截到范围内）
+    TerminalResize(TermSize),
 }
 
 /// 控制端要看的显示器（[`Request::View`]）落到这台被控端上（`displays` 个显示器，最多同时发 `max` 路）：
@@ -387,11 +394,13 @@ pub trait Platform: Send {
 /// 一个会话，从端到端握手到结束。
 ///
 /// * `gate`：让不让这个控制端进来（拒绝时返回错误，还没有调用 `platform`）；
+/// * `terminal`：控制端要开终端（握手里带了 `terminal`）时向它要 shell，不调用 `platform`（见 [`super::terminal`]）；
 /// * `video_queue` / `audio_queue`：画面、声音的发送队列有多长（见 [`HostStreams::open`]）；
 /// * `platform`：握手通过之后建起这个会话的平台部分（控制端还没确认：确认了才调用 [`Platform::confirmed`]）。
 pub async fn serve<P, F>(
     inc: Incoming,
     gate: &dyn Gate,
+    terminal: &dyn TerminalHost,
     video_queue: usize,
     audio_queue: usize,
     platform: F,
@@ -415,6 +424,23 @@ where
     }
     let out = io.out.clone();
     let started = io.started();
+    // 终端会话：不建平台的采集部分，不登记 ActiveSessions（见 super::terminal）
+    if let Some(size) = admitted.terminal {
+        let result = drive_terminal(
+            session_id,
+            &admitted,
+            size,
+            terminal,
+            &out,
+            &mut io.incoming,
+            &mut kick,
+            &mut io.writer,
+            &|| started.notify_one(),
+        )
+        .await;
+        drop(out);
+        return io.close(session_id, result).await;
+    }
     // guard 声明在 platform 之前：正常结束时在 platform.stop() 之后显式释放，
     // 任务被取消时也会先 drop platform 再 drop guard 唤醒等待接替的新会话
     let mut guard: Option<SessionGuard> = None;
@@ -760,6 +786,7 @@ mod tests {
             audio: true,
             view: Vec::new(),
             privacy: false,
+            terminal: None,
         }
     }
 
@@ -891,6 +918,53 @@ mod tests {
             codec: Codec::AV1,
             ..QualitySettings::default()
         }
+    }
+
+    /// 终端会话不登记 ActiveSessions：同一控制端正在看的桌面会话不会被它顶掉
+    #[tokio::test]
+    async fn terminal_does_not_replace_desktop_session() {
+        let sessions = ActiveSessions::default();
+        let mut desktop = spawn_harness(1, [1; 32], Admission::Known, sessions.clone(), None);
+        desktop.confirm();
+        desktop.settle().await;
+        assert!(matches!(
+            desktop.log.take()[..],
+            [Call::Start(_), Call::Confirmed]
+        ));
+
+        let (_to_host, control_in) = mpsc::channel(16);
+        let (_kick, mut kick_rx) = watch::channel(ByeReason::Kicked);
+        let (confirm_tx, confirm_rx) = oneshot::channel();
+        let (out, mut control, _bulk) = queue::channel();
+        let mut incoming = ControllerReceiver::new(
+            control_in,
+            mpsc::channel(1).1,
+            confirm_rx,
+            Express::new(|_| {}),
+        );
+        let mut writer = Writer(OwnedTask(tokio::spawn(std::future::pending())));
+        confirm_tx.send(()).unwrap();
+        let adm = crate::host::terminal::tests::admitted();
+        crate::host::terminal::drive_terminal(
+            2,
+            &adm,
+            adm.terminal.unwrap(),
+            &crate::host::NoTerminal,
+            &out,
+            &mut incoming,
+            &mut kick_rx,
+            &mut writer,
+            &|| {},
+        )
+        .await
+        .unwrap();
+        let bye: HostMsg =
+            framing::decode_known(&control.try_recv().unwrap()[framing::PREFIX..]).unwrap();
+        assert!(matches!(bye, HostMsg::Bye(ByeReason::TerminalUnsupported)));
+
+        desktop.settle().await;
+        assert!(!desktop.task.is_finished());
+        assert!(desktop.received().await.is_empty());
     }
 
     #[tokio::test]

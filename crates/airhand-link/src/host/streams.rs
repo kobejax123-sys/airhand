@@ -22,7 +22,7 @@ use airhand_proto::framing;
 use airhand_proto::handshake::{Confirm, PublicKey};
 use airhand_proto::session::{
     ControllerDatagram, ControllerMsg, DirectOffer, HostDatagram, InputEvent, MAX_CLIPBOARD_TEXT,
-    QualitySettings, StreamView,
+    QualitySettings, StreamView, TermIn, TermSize,
 };
 use airhand_proto::{MAX_STREAMS, SessionLane};
 use anyhow::{Context, Result, anyhow};
@@ -265,6 +265,8 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Privacy { on } => Request::Privacy(on),
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）
         ControllerMsg::Direct(_) | ControllerMsg::Files(_) => return None,
+        ControllerMsg::Terminal(TermIn::Input(b)) => Request::TerminalInput(Bytes::from(b)),
+        ControllerMsg::Terminal(TermIn::Resize(s)) => Request::TerminalResize(s.clamped()),
     })
 }
 
@@ -317,6 +319,8 @@ pub struct Admitted {
     pub view: Vec<StreamView>,
     /// 开始时要不要防窥模式（见 `airhand_proto::session` 的"防窥模式"）
     pub privacy: bool,
+    /// 有值即终端会话（初始行列数，已截到范围内，见 [`super::terminal`]）
+    pub terminal: Option<TermSize>,
 }
 
 impl HostStreams {
@@ -359,6 +363,7 @@ impl HostStreams {
                 .take(MAX_STREAMS as usize)
                 .collect(),
             privacy: r.intro.privacy,
+            terminal: r.intro.terminal.map(TermSize::clamped),
         };
         info!(
             session_id,

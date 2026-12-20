@@ -64,6 +64,7 @@ mod link;
 mod queue;
 mod receiver;
 mod session;
+mod utf8;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -81,7 +82,7 @@ use airhand_proto::framing;
 use airhand_proto::handshake::SEAL_OVERHEAD;
 use airhand_proto::media;
 use airhand_proto::session::{
-    ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView,
+    ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView, TermIn, TermSize,
 };
 use airhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
 use airhand_proto::{MAX_SIGNAL_MSG, Role};
@@ -252,7 +253,21 @@ pub enum Command {
     Disconnect {
         sid: u32,
     },
+    /// 终端会话的键盘输入（原样写进 shell）。UTF-8 超过 [`MAX_TERMINAL_INPUT`] 的整条不发，返回错误
+    TerminalInput {
+        sid: u32,
+        data: String,
+    },
+    /// 终端会话改大小（行列数截到 1..=1000）
+    TerminalResize {
+        sid: u32,
+        cols: u16,
+        rows: u16,
+    },
 }
+
+/// 一条终端输入最多这么多字节（UTF-8）：控制端的命令队列上限 2 MiB，再大的粘贴会把会话挤断
+pub const MAX_TERMINAL_INPUT: usize = 1 << 20;
 
 impl Command {
     /// 这个命令针对的会话
@@ -270,7 +285,9 @@ impl Command {
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
             | Command::Ack { sid, .. }
-            | Command::Disconnect { sid } => *sid,
+            | Command::Disconnect { sid }
+            | Command::TerminalInput { sid, .. }
+            | Command::TerminalResize { sid, .. } => *sid,
         }
     }
 }
@@ -304,6 +321,9 @@ pub struct ConnectOptions {
     /// 开始时要不要防窥模式（见模块说明的"防窥模式"）：重连时带上界面现在的开关
     #[serde(default)]
     pub privacy: bool,
+    /// 有值即终端会话（初始行列数）：被控端不发画面和声音，改开 shell（见 [`Command::TerminalInput`]）
+    #[serde(default)]
+    pub terminal: Option<TermSize>,
 }
 
 #[derive(Clone)]
@@ -433,6 +453,7 @@ impl ControllerService {
             opts.audio,
             opts.view,
             opts.privacy,
+            opts.terminal,
         );
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,
@@ -667,6 +688,15 @@ impl ControllerService {
                 return Ok(());
             }
             Command::Ack { sid, seq, stream } => return self.ack(sid, stream, seq),
+            Command::TerminalInput { sid, data } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                return s.tx.terminal_input(&data);
+            }
+            Command::TerminalResize { sid, cols, rows } => (
+                sid,
+                ControllerMsg::Terminal(TermIn::Resize(TermSize { cols, rows }.clamped())),
+            ),
             Command::Disconnect { sid } => {
                 self.disconnect(sid);
                 return Ok(());

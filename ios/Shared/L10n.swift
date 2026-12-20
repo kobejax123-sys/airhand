@@ -186,6 +186,8 @@ enum L {
         "problem_peer_incompatible_update_peer": "与对方设备的版本不兼容：对方较旧，请对方更新 Airhand",
         "problem_host_ended": "对方结束了会话", "problem_host_unresponsive": "对方无响应", "problem_kicked": "对方断开了你的连接",
         "problem_code_changed": "对方更换了控制码", "problem_session_ended": "会话已结束", "problem_no_session": "会话不存在",
+        "problem_terminal_disabled": "对方未开启远程终端", "problem_terminal_unsupported": "对方系统不支持远程终端",
+        "problem_no_user_session": "对方没有用户登录", "problem_terminal_failed": "对方终端启动失败",
         "problem_failed": "出错了：%@",
     ]
 
@@ -352,6 +354,8 @@ enum L {
         "problem_peer_incompatible_update_peer": "Incompatible with the remote: it's older, ask them to update Airhand",
         "problem_host_ended": "The remote ended the session", "problem_host_unresponsive": "The remote isn't responding", "problem_kicked": "The remote disconnected you",
         "problem_code_changed": "The remote changed its control code", "problem_session_ended": "The session ended", "problem_no_session": "No such session",
+        "problem_terminal_disabled": "Remote terminal is turned off on the remote computer", "problem_terminal_unsupported": "The remote system doesn't support remote terminal",
+        "problem_no_user_session": "No user is signed in on the remote computer", "problem_terminal_failed": "The remote terminal failed to start",
         "problem_failed": "Something went wrong: %@",
     ]
 }
@@ -384,6 +388,10 @@ enum Messages {
         case "kicked": return L.t("problem_kicked")
         case "codeChanged": return L.t("problem_code_changed")
         case "sessionEnded": return L.t("problem_session_ended")
+        case "terminalDisabled": return L.t("problem_terminal_disabled")
+        case "terminalUnsupported": return L.t("problem_terminal_unsupported")
+        case "noUserSession": return L.t("problem_no_user_session")
+        case "terminalFailed": return L.t("problem_terminal_failed")
         case "noSession": return L.t("problem_no_session")
         default: return L.t("problem_failed", d.isEmpty ? p.kind : d)
         }

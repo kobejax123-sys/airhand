@@ -21,7 +21,7 @@ use airhand_proto::handshake::{
     SEAL_OVERHEAD,
 };
 use airhand_proto::minicbor::{self, Encode};
-use airhand_proto::session::{QualitySettings, StreamView};
+use airhand_proto::session::{QualitySettings, StreamView, TermSize};
 use airhand_proto::{Role, SESSION_VERSION, SessionLane, datagram};
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::BytesMut;
@@ -976,6 +976,7 @@ pub fn controller_intro(
     audio: bool,
     view: Vec<StreamView>,
     privacy: bool,
+    terminal: Option<TermSize>,
 ) -> ControllerIntro {
     ControllerIntro {
         version: SESSION_VERSION,
@@ -985,6 +986,7 @@ pub fn controller_intro(
         audio,
         view,
         privacy,
+        terminal,
     }
 }
 
@@ -1126,6 +1128,7 @@ mod tests {
             true,
             vec![StreamView::display(1)],
             false,
+            None,
         )
     }
 

@@ -75,6 +75,14 @@ pub enum Problem {
     CodeChanged,
     /// 会话已结束
     SessionEnded,
+    /// 对方没有打开"允许远程终端"
+    TerminalDisabled,
+    /// 对方的系统不支持远程终端
+    TerminalUnsupported,
+    /// 对方没有用户登录，开不了终端
+    NoUserSession,
+    /// 对方启动终端失败
+    TerminalFailed,
 
     // ── 其它 ──
     /// 会话不存在（已经结束）
@@ -119,6 +127,10 @@ impl Problem {
                 | Problem::PairingFailed
                 | Problem::PairingUnavailable
                 | Problem::PeerIncompatible { .. }
+                | Problem::TerminalDisabled
+                | Problem::TerminalUnsupported
+                | Problem::NoUserSession
+                | Problem::TerminalFailed
         )
     }
 }
@@ -163,6 +175,10 @@ impl fmt::Display for Problem {
             Problem::Kicked => f.write_str("the user at the host disconnected all controllers"),
             Problem::CodeChanged => f.write_str("the user at the host changed the control code"),
             Problem::SessionEnded => f.write_str("session ended"),
+            Problem::TerminalDisabled => f.write_str("remote terminal is turned off on the host"),
+            Problem::TerminalUnsupported => f.write_str("the host doesn't support remote terminal"),
+            Problem::NoUserSession => f.write_str("no user is signed in on the host"),
+            Problem::TerminalFailed => f.write_str("the host failed to start the terminal"),
             Problem::NoSession => f.write_str("no such session"),
             Problem::NoClipboardText => f.write_str("no text on the local clipboard"),
             Problem::Failed { detail } => f.write_str(detail),
@@ -193,6 +209,10 @@ impl From<ByeReason> for Problem {
         match r {
             ByeReason::Kicked => Problem::Kicked,
             ByeReason::CodeChanged => Problem::CodeChanged,
+            ByeReason::TerminalDisabled => Problem::TerminalDisabled,
+            ByeReason::TerminalUnsupported => Problem::TerminalUnsupported,
+            ByeReason::NoUserSession => Problem::NoUserSession,
+            ByeReason::TerminalFailed => Problem::TerminalFailed,
             // 对方版本新增的原因：会话照样结束
             ByeReason::Unknown(_) => Problem::HostEnded,
         }
@@ -206,6 +226,30 @@ mod tests {
 
     use super::*;
     use crate::ServerState;
+
+    #[test]
+    fn terminal_bye_reasons_map_to_problems() {
+        assert_eq!(
+            Problem::from(ByeReason::TerminalDisabled),
+            Problem::TerminalDisabled
+        );
+        assert_eq!(
+            Problem::from(ByeReason::TerminalUnsupported),
+            Problem::TerminalUnsupported
+        );
+        assert_eq!(
+            Problem::from(ByeReason::NoUserSession),
+            Problem::NoUserSession
+        );
+        assert_eq!(
+            Problem::from(ByeReason::TerminalFailed),
+            Problem::TerminalFailed
+        );
+        assert_eq!(
+            serde_json::to_value(Problem::NoUserSession).unwrap(),
+            json!({"kind": "noUserSession"})
+        );
+    }
 
     /// 前端（client/src/lib/api.ts 的 Problem / ServerState 类型）依赖这个 JSON 形状
     #[test]
