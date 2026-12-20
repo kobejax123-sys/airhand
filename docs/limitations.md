@@ -16,6 +16,7 @@
 - One stream per video frame also needs a v10 relay server: older servers still work, but video stays a single stream, so one lost packet holds up the frames behind it
 - Showing several displays at once (see [Usage → Multiple displays](usage.md#multiple-displays)) is limited to 4; each display is captured and encoded on its own, so the host's encoding load and the bandwidth roughly scale with the number of displays (the quality settings apply to each one). When the GPU can't run that many hardware encoders at once, the extra streams fall back to software encoding. A/V sync delays all of them together. The Android host has a single screen, and the Android controller shows one remote display at a time
 - Later frame streams can arrive first. Frames that depend on a missing reference still wait for retransmission or recovery, so long, lossy paths can stutter.
+- Remote terminal (see [Usage → Remote terminal](usage.md#remote-terminal)) only works with Windows hosts, Windows 10 1809 or later (ConPTY). PowerShell only has the signed-in user's ordinary rights and can't be elevated to administrator; it can't open when nobody is signed in. PowerShell isn't kept after a disconnect: reconnecting starts a new one
 
 ## Windows
 

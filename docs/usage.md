@@ -9,7 +9,8 @@ Double-click to run (on Windows install it first, see [Windows installation](#wi
 - Server status (and the current mode on macOS and Linux)
 - The **control code** and "Copy control code"
 - The **pairing code**, "Copy pairing code" and **Change pairing code**: a controller that hasn't paired with this computer needs it, besides the control code, the first time it connects (see "Pairing" below)
-- Who is controlling this computer right now (with the **safety code** after each connection), and **Disconnect all controllers**
+- Who is controlling this computer right now (with the **safety code** after each connection; terminal connections are marked "(terminal)"), and **Disconnect all controllers**
+- **Allow remote terminal** (Windows, off by default; see [Remote terminal](#remote-terminal))
 - **Change control code**: the old code stops working immediately and connected controllers are disconnected; the pairing code changes too and all paired controllers are forgotten
 - **Forget paired controllers**: they'll need the pairing code again
 - Open console and **Start with Windows** (Windows; **Start when you sign in** when installed just for you) / Switch to controller (macOS, Linux) and **Open at login** (macOS) / **Lock screen when remote control ends** (see below) / **Prevent automatic sleeping** (macOS, see below) / **Pause AirDrop during remote control** (macOS, see below) / Language / **Uninstall Airhand…** (macOS, see [Uninstalling](#uninstalling)) / Quit
@@ -320,6 +321,18 @@ Keeps the people at the remote computer from seeing what you do: all of its moni
 - If the controller goes away without disconnecting (Airhand swiped away on the phone, for example), the remote computer notices the connection is gone after about 10 seconds. Then a key press or a click at the remote computer ends it right away (locking the screen first, then bringing the monitors back) instead of after 30 seconds; a press before it noticed counts too
 - Someone at the remote computer can end it by disconnecting that computer from the network and pressing a key once the session has dropped (the screen stays locked), or by restarting it (on Windows Airhand restores the monitors when it starts; on a Mac they come back as soon as Airhand quits)
 - To keep others from turning it on for a computer, add `privacy_mode = false` to its `config.toml` (see [Configuration file](#configuration-file))
+
+### Remote terminal
+
+Use the remote Windows computer's PowerShell without opening the remote screen. Type the control code on the New connection page and click **Open terminal**, or hover over the computer in My devices and click its terminal button. The terminal opens in its own tab, titled "name · Terminal"; you can open several for the same computer. The remote computer has to tick **Allow remote terminal** in its tray menu first (off by default).
+
+- Ticking and unticking take effect immediately, with no restart (saved as `terminal` in `config.toml`); unticking disconnects open terminals within a second. While it's off the console says "Remote terminal is turned off on the remote computer"
+- PowerShell runs as the user signed in on the remote computer, with ordinary rights (not administrator, not SYSTEM). If nobody is signed in the console says "No user is signed in on the remote computer"
+- Typing `exit` shows the exit code at the bottom. Closing the tab, losing the connection or being disconnected by the remote computer ends the remote PowerShell together with the programs started from it
+- There's no automatic reconnect and PowerShell isn't kept after a disconnect: click **Reconnect** at the bottom to start a new one
+- The first connection to a computer needs the pairing code, just like the remote screen: the tab turns back into the New connection page with a "Pairing code" field; fill it in and click **Open terminal** again
+- Copy and paste use this computer's clipboard: Ctrl+C copies when text is selected and interrupts the command as usual when nothing is; Ctrl+V pastes, up to 1 MiB at a time; Ctrl+Shift+C and Ctrl+Shift+V work too; right-click copies when text is selected and pastes otherwise. On a Mac use ⌘C and ⌘V
+- If the remote computer runs macOS, Linux or Android, the console says "The remote system doesn't support remote terminal"
 
 ## Language
 

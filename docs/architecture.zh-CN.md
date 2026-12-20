@@ -27,6 +27,8 @@ flowchart LR
 
 断线后控制端用重连凭证重新连接；被控端不在线时，中转等它重新上线再发 `HostOnline` 通知（见 `crates/airhand-proto/src/signal.rs`）。
 
+**终端会话**不采集画面和声音：控制端在握手的 `ControllerIntro.terminal` 里带上初始的行列数，被控端等控制端确认了握手才启动 shell，键盘输入、改大小、输出和退出码都是控制通道上的 `Terminal` 消息（`crates/airhand-link/src/host/terminal.rs`）。
+
 界面和控制端服务之间（桌面版和网页版是同一个 WebSocket 协议，Android 是 JNI）用同一套 JSON：对会话的操作都是 `airhand_link::controller::Command`，会话事件都是 `SessionEvent`。`crates/airhand-link/tests/protocol.json` 是 Rust 测试生成的协议样例（媒体包、输入事件、命令），TypeScript 和 Kotlin 的测试读同一个文件，三边的实现对不上测试就会失败。
 
 被控端与服务器的连接（注册、取回控制码、断开所有控制端、更换控制码）、会话各条通道的收发，以及会话本身都在 `airhand_link::host`，桌面版和 Android 共用。协议层的事只有一份，在 `host::serve`：失联检测、本机用户断开所有控制端时发 `Bye`、画质设置的校验。回应 Ping、把画面确认交给平台（`host::Platform::acks`）在会话的读任务里就做了，不经过这个主循环：主循环可能正等着平台做一件慢事（换显示器时要等编码线程退出），Pong 和确认晚了，控制端测到的往返时延、被控端的码率控制都会当成网络变慢。各平台实现 `host::Platform`，只管真正不同的事：采集、编码、注入输入、怎么显示谁连着。配对（配对码、配对过的控制端、未成功尝试的预算，`host::pairing`）也只有一份，各平台只决定存在哪里（电脑是 `config.toml`，Android 是应用自己的私有文件）。发给控制端的消息经 `host::Outbox`：按消息挑通道（剪贴板、光标形状走大块通道），只关心最新值的状态（显示器列表、光标可见性）只留最新的一个、排在前面发，和控制端的命令队列是同一个设计。
@@ -166,6 +168,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 | 控制端的麦克风 | Steam Streaming Microphone（WASAPI，见[麦克风](#麦克风)） | 公开的 Core Audio tap 和聚合设备（14.2+） | 会话期间的 PipeWire 录音源 | 还不支持 |
 | 剪贴板 | 剪贴板序号检测变化 | NSPasteboard 变化计数 | XFIXES 选择所有者变化通知 | 只能写入（控制端 → 手机） |
 | 剪贴板里的文件（见[剪贴板里的文件](#剪贴板里的文件)） | OLE 虚拟文件（托盘放、托盘读） | 菜单栏接收，本地复制发出 | FUSE + X11 剪贴板 | content URI；手机的文件用分享菜单发 |
+| 远程终端 | ConPTY 伪控制台里的 PowerShell（见 [Windows 服务](#windows-服务)） | 还不支持 | 还不支持 | 还不支持 |
 | 控制台界面 | WebView2 | WKWebView | WebKitGTK（WebCodecs 由 GStreamer 解码） | Jetpack Compose（MediaCodec 解码） |
 
 ## Windows 服务
@@ -179,6 +182,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 | `airhand.exe --agent` | SYSTEM，控制台会话 | 被控端：连接服务器、采集、编码、注入键鼠、声音、剪贴板 |
 | `airhand.exe --install` / `--install-user` | 管理员 / 登录的用户 | 安装程序复制完文件后调用：为所有用户安装时注册并启动服务，仅为当前用户安装时记下安装位置；都按 `config.toml` 设置自动启动 |
 | `airhand.exe --stop` / `--uninstall` | 安装程序的身份 | 升级前停下这一份 Airhand（服务、托盘）；卸载时删除这一份注册的东西。只动属于这个 airhand.exe 的东西，两种安装方式通用 |
+| `airhand.exe --terminal-host` | 登录的用户，控制台会话 | 远程终端：服务里的被控端每开一个终端启动一个，由它建伪控制台、启动 PowerShell，经管道转发 |
 
 仅为当前用户安装时没有系统服务（`client/src-tauri/src/winsvc/user.rs`）：被控端和 macOS、Linux 一样在托盘进程里运行，所以下面说的安全桌面、命名管道都用不上，锁屏、登录界面和 UAC 确认框不能控制。一台电脑上只该有一份 Airhand 运行被控端：安装程序按已有的安装升级（`client/src-tauri/windows/hooks.nsh`），别的用户为所有用户安装之后，仅为当前用户安装的那份让开。托盘在命名事件 `Local\Airhand.Quit` 上等着被叫退出，安装程序也看它在不在，决定升级后要不要重新打开托盘。
 
@@ -186,6 +190,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 - 双显卡电脑（核显 + 独显的笔记本）：进程有显卡偏好（设置 → 图形里按程序选的、电源设置、显卡驱动的切换配置）时，DXGI 把接在另一块显卡上的显示器“搬”到偏好的显卡下面，放一个虚拟输出；对它桌面复制一定是 `DXGI_ERROR_UNSUPPORTED`（0x887A0004）。只选一种偏好也不行：显示器分别接在两块显卡上时总有一块被搬走，SYSTEM 身份的被控端也不受用户的按程序设置管。所以被控端进程（服务里的 `--agent`，或者托盘里的被控端）一启动、用到 DXGI 之前，就把本进程里的 `win32u!NtGdiDdDDIGetCachedHybridQueryValue` 换成总是回答“没有偏好”的函数（和 Sunshine 的做法一样）：DXGI 不再搬显示器，每块显示器在真正接着它的显卡上复制（`client/src-tauri/src/host/capture/dxgi/hybrid.rs`）。这是没有公开的系统接口：函数开头不是预期的系统调用代码时不动它，只记一条警告。实测（RTX 4080 Laptop + Intel 核显，屏幕接在独显上）：给程序选“省电”时以前报 0x887A0004，现在三种偏好都能采集
 - 托盘和被控端之间是每个会话一个的命名管道（`\\.\pipe\airhand-host-<会话>`），每行一条 JSON 消息。只有交互登录的用户能连接，不能再开一个同名管道实例冒充被控端，托盘还会核对管道属于 SYSTEM
 - 剪贴板里的文件交给托盘（`client/src-tauri/src/winsvc/clip.rs`，管道 `\\.\pipe\airhand-clip-<会话>`，安全设置同上）：SYSTEM 进程放进剪贴板的数据对象资源管理器调不了，所以对方复制的文件由托盘放、托盘粘贴时经管道向被控端取；本机复制的文件由托盘以登录的用户的身份读，不然控制端能借 SYSTEM 读到这个用户读不了的文件；剪贴板里复制了哪些文件也由托盘读：资源管理器复制的文件 SYSTEM 进程在剪贴板里看不到（文字看得到）。没有托盘时只同步文本
+- 远程终端（`client/src-tauri/src/host/terminal/windows.rs`）：伪控制台里的 conhost 是建它的进程的身份，SYSTEM 建的就是 SYSTEM。所以服务里的被控端用登录用户的令牌（`WTSQueryUserToken`）启动 `--terminal-host`，只把三条管道（输入、输出、改大小）传给它，由它建伪控制台、启动 PowerShell；托盘里的被控端直接建。PowerShell 和它启动的进程都在一个 Job 对象里，终端结束时一起结束
 - 服务和被控端没有控制台：日志用 `OutputDebugString` 输出（见开发文档的[调试 Windows 服务](development.zh-CN.md#调试-windows-服务)）
 
 ### 虚拟显示器、防窥模式、不熄屏
