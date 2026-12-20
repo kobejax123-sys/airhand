@@ -12,7 +12,7 @@
 //!   马上生效：被控端和控制台用新的设置重新连接，见 [`watch_link`]）；还保存着服务器分配的控制码
 //!   （固定不变，见 `airhand_proto::signal` 的"固定控制码"）、控制台的"我的设备"（见 [`crate::devices`]），
 //!   Windows 上还有开机自动启动（macOS 上是登录时自动启动的记录，见 [`autostart_default_pending`]），
-//!   托盘菜单、控制台里选的界面语言（`language`，见 [`crate::i18n`]），托盘菜单里切换的结束远程后锁屏（`lock_on_end`）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS）。所有数据都只在这一个文件里。位置（见 [`path`]）：
+//!   托盘菜单、控制台里选的界面语言（`language`，见 [`crate::i18n`]），托盘菜单里切换的结束远程后锁屏（`lock_on_end`）、允许远程终端（`terminal`，Windows）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS）。所有数据都只在这一个文件里。位置（见 [`path`]）：
 //!   * Windows：程序所在目录（安装目录）。为所有用户安装时文件由系统服务里的被控端维护（见 [`crate::winsvc`]），
 //!     托盘进程没有写权限，控制台保存设备时经命名管道交给它写；仅为当前用户安装时（见 `crate::winsvc::user`）
 //!     安装目录在用户自己的目录里，由托盘进程维护；
@@ -231,6 +231,9 @@ pub struct Settings {
     /// 远程控制结束后锁屏（`lock_on_end`，被控端，见 `host::ending`）。模板里没有它：在托盘菜单里切换时写入
     /// （[`save_lock_on_end`]，马上生效，不用重新启动）
     pub lock_on_end: bool,
+    /// 允许控制端打开远程终端（`terminal`，Windows 被控端，见 `host::terminal`）。模板里没有它：默认关闭，
+    /// 在托盘菜单里切换时写入（[`save_terminal`]，马上生效，不用重新启动）
+    pub terminal: bool,
     /// 不自动睡眠（`prevent_sleep`，macOS 被控端，见 `host::power`）。模板里没有它：在菜单栏图标的菜单里切换时写入
     /// （[`save_prevent_sleep`]，马上生效，不用重新启动）
     pub prevent_sleep: bool,
@@ -259,6 +262,7 @@ impl Default for Settings {
             keep_resolution: false,
             privacy_mode: true,
             lock_on_end: true,
+            terminal: false,
             prevent_sleep: false,
             pause_awdl: false,
             logging: true,
@@ -375,6 +379,9 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("lock_on_end").and_then(|v| v.as_bool()) {
         s.lock_on_end = v;
+    }
+    if let Some(v) = doc.get("terminal").and_then(|v| v.as_bool()) {
+        s.terminal = v;
     }
     if let Some(v) = doc.get("prevent_sleep").and_then(|v| v.as_bool()) {
         s.prevent_sleep = v;
@@ -888,6 +895,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("lock_on_end").and_then(Item::as_bool) {
         put_lock_on_end(&mut doc, on);
     }
+    if let Some(on) = old.get("terminal").and_then(Item::as_bool) {
+        put_terminal(&mut doc, on);
+    }
     if let Some(on) = old.get("prevent_sleep").and_then(Item::as_bool) {
         put_prevent_sleep(&mut doc, on);
     }
@@ -1268,6 +1278,27 @@ fn lock_on_end_note() -> String {
     tr!(
         "# 远程控制结束后锁屏（控制端断开；断线的话等它重连 30 秒），防窥模式也随之退出。在托盘菜单\"结束远程后锁屏\"里切换时记下\n",
         "# Lock the screen when the remote control ends (the controller disconnects; if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode. Saved when you switch \"Lock screen when remote control ends\" in the tray menu\n"
+    )
+}
+
+/// 保存"允许远程终端"（托盘菜单里切换的，Windows）
+pub fn save_terminal(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_terminal(doc, on);
+        Ok(())
+    })
+}
+
+/// 写入 `terminal`（模板里没有：默认不允许。加上时带一段说明）
+fn put_terminal(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "terminal", toml_edit::value(on), terminal_note);
+}
+
+/// `terminal` 前面的说明
+fn terminal_note() -> String {
+    tr!(
+        "# 允许控制端打开远程终端（以登录用户身份运行 PowerShell，普通权限）。在托盘菜单\"允许远程终端\"里切换时记下\n",
+        "# Allow controllers to open a remote terminal (PowerShell as the signed-in user, without elevation). Saved when you switch \"Allow remote terminal\" in the tray menu\n"
     )
 }
 
@@ -1965,6 +1996,26 @@ mod tests {
         put_lock_on_end(&mut doc, false);
         let again = regenerate(Some(&doc.to_string())).unwrap().to_string();
         assert!(!parse(&again).unwrap().lock_on_end);
+    }
+
+    /// 远程终端默认不允许（模板里没有这一项）；在托盘菜单里打开时记下，带一段说明
+    #[test]
+    fn terminal_defaults_off_and_is_saved() {
+        let tpl = template();
+        assert!(!tpl.contains("terminal ="));
+        assert!(!parse(&tpl).unwrap().terminal);
+
+        let mut doc: DocumentMut = tpl.parse().unwrap();
+        put_terminal(&mut doc, true);
+        let text = doc.to_string();
+        let note = terminal_note();
+        let note = note.lines().next().unwrap();
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("missing {s:?}"));
+        assert!(at(note) < at("terminal = true"));
+        assert!(parse(&text).unwrap().terminal);
+
+        let again = regenerate(Some(&text)).unwrap().to_string();
+        assert!(parse(&again).unwrap().terminal);
     }
 
     /// 默认开启写日志（模板里没有这一项）；关闭或打开时记下，带一段说明，之后只改值；

@@ -104,7 +104,7 @@ async fn open_session(
     req_id: u32,
 ) -> Established {
     let me = Identity::generate();
-    let intro = secure::controller_intro("e2e", "test", settings, audio, Vec::new(), false);
+    let intro = secure::controller_intro("e2e", "test", settings, audio, Vec::new(), false, None);
     let (initiator, init) = secure::initiate(InitiatorParams {
         code,
         me: &me,

@@ -19,6 +19,7 @@ mod power;
 #[cfg(target_os = "macos")]
 pub(crate) mod sck;
 mod session;
+pub(crate) mod terminal;
 pub mod virtual_display;
 #[cfg(target_os = "linux")]
 pub(crate) mod x11;
@@ -121,6 +122,20 @@ pub(crate) fn set_lock_on_end(hub: &StatusHub, on: bool) {
     hub.send_modify(|s| s.host.lock_on_end = Some(on));
 }
 
+/// 托盘菜单里切换"允许远程终端"（Windows，见 [`terminal`]）：写进 config.toml，马上生效，托盘里跟着变。
+/// 写不进去就不改（理由同 [`set_lock_on_end`]）。要写文件：不在主线程、异步任务里调用
+pub(crate) fn set_terminal(hub: &StatusHub, on: bool) {
+    match config::save_terminal(on) {
+        Ok(()) => {
+            terminal::set_allowed(on);
+            info!(on, "allowing remote terminal: changed");
+        }
+        Err(e) => warn!("can't change allowing remote terminal: {e:#}"),
+    }
+    let on = terminal::allowed();
+    hub.send_modify(|s| s.host.terminal = Some(on));
+}
+
 /// 菜单栏图标的菜单里切换"不自动睡眠"（macOS，见 [`power`]）：写进 config.toml，马上生效，菜单里跟着变。
 /// 写不进去就不改（理由同 [`set_lock_on_end`]）。要写文件：不在主线程、异步任务里调用
 pub(crate) fn set_prevent_sleep(hub: &StatusHub, on: bool) {
@@ -190,11 +205,15 @@ impl HostService {
         let lock_on_end = Some(ending::lock_on_end());
         // 不自动睡眠只有 macOS 有（菜单里只在知道现在的设置时显示）
         let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
+        // 远程终端只有 Windows 能开（托盘里只在知道现在的设置时显示）
+        let terminal = cfg!(windows).then(terminal::allowed);
         hub.send_if_modified(|s| {
-            let changed =
-                s.host.lock_on_end != lock_on_end || s.host.prevent_sleep != prevent_sleep;
+            let changed = s.host.lock_on_end != lock_on_end
+                || s.host.prevent_sleep != prevent_sleep
+                || s.host.terminal != terminal;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
+            s.host.terminal = terminal;
             changed
         });
         let gate = DesktopGate::load(hub.clone());

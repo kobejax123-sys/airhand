@@ -90,7 +90,8 @@ impl DesktopGate {
     }
 
     /// 会话已经通过认证并开始：只显示加密握手中确认过的名称。服务器的 Incoming 不发布到列表。
-    pub fn admitted(&self, session_id: u64, ip: std::net::IpAddr, a: &Admitted) {
+    /// `terminal`：是终端会话（托盘列表里标注出来）
+    pub fn admitted(&self, session_id: u64, ip: std::net::IpAddr, a: &Admitted, terminal: bool) {
         self.hub.send_modify(|s| {
             s.host.controllers.push(crate::status::Controller {
                 session_id,
@@ -99,6 +100,7 @@ impl DesktopGate {
                     ip,
                 },
                 safety: Some(a.safety.clone()),
+                terminal,
             });
         });
     }
@@ -144,6 +146,7 @@ mod tests {
             false,
             Vec::new(),
             false,
+            None,
         );
         let (a, b) = tokio::io::duplex(65536);
         let (mut ar, mut aw) = tokio::io::split(a);

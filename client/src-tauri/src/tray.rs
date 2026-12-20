@@ -223,6 +223,19 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             None::<&str>,
         )?)?;
     }
+    // 允许远程终端（Windows，见 host::terminal）：同上，只在被控端在运行、知道现在的设置时才有
+    if st.shows_host()
+        && let Some(on) = st.host.terminal
+    {
+        menu.append(&CheckMenuItem::with_id(
+            app,
+            "terminal",
+            tr!("允许远程终端", "Allow remote terminal"),
+            true,
+            on,
+            None::<&str>,
+        )?)?;
+    }
     // 不自动睡眠（macOS，见 host::power）：同上，只在被控端在运行、知道现在的设置时才有
     if st.shows_host()
         && let Some(on) = st.host.prevent_sleep
@@ -430,6 +443,11 @@ fn host_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Resul
                     tr!("未知设备", "Unknown device")
                 } else {
                     c.peer.name.clone()
+                };
+                let name = if c.terminal {
+                    name + &tr!("（终端）", " (terminal)")
+                } else {
+                    name
                 };
                 // 安全码：控制端显示的是同一个，两边的人可以对一下（见 airhand_proto::handshake）
                 let line = match &c.safety {

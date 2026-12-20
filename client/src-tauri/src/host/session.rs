@@ -38,6 +38,7 @@ use super::input::InjectorThread;
 use super::mic::{self, MicInput, MicLease};
 use super::pipeline::{self, Pipeline};
 use super::power::{self, Awake};
+use super::terminal::DesktopTerminal;
 use super::virtual_display::{self, Lease, Privacy};
 use crate::clipboard::{self, ClipSync};
 use crate::config;
@@ -175,9 +176,15 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
     let slot = presence.clone();
     // 端到端握手：没配对过、又没有配对码的控制端，在这里就被拒绝了（见 gate）。
     // 握手通过就开始采集（不等控制端的确认，省一个往返），确认了才在托盘里显示它（见 Platform::confirmed）
+    let terminal = DesktopTerminal {
+        gate: gate.clone(),
+        ip,
+        session_id,
+    };
     let result = serve(
         inc,
         &*gate,
+        &terminal,
         VIDEO_QUEUE,
         audio::QUEUE,
         |admitted, senders| {
@@ -628,7 +635,7 @@ impl Platform for Desktop {
     /// 打开它在握手里要的防窥模式（断线重连时接着开着，见 [`virtual_display`]）
     fn confirmed(&mut self) {
         if let Some((gate, ip, admitted)) = self.identity.take() {
-            gate.admitted(self.session_id, ip, &admitted);
+            gate.admitted(self.session_id, ip, &admitted, false);
         }
         self.presence.confirmed(self.session_id);
         if self.privacy_at_start {
@@ -700,6 +707,8 @@ impl Platform for Desktop {
                     self.send_mic(status)?;
                 }
             }
+            // 终端会话不经过平台（见 airhand_link::host::terminal）
+            Request::TerminalInput(_) | Request::TerminalResize(_) => {}
         }
         Ok(())
     }

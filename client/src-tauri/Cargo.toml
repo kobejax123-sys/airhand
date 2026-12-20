@@ -102,6 +102,11 @@ windows = { version = "0.62", features = [
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",
   "Win32_Security",
+  # 远程终端：ConPTY、Job 对象、登录用户的环境变量、读写管道（见 src/host/terminal/windows.rs）
+  "Win32_System_Console",
+  "Win32_System_JobObjects",
+  "Win32_System_Environment",
+  "Win32_System_IO",
 ] }
 
 # Linux 被控端：X11（MIT-SHM 采集 + DAMAGE 变化检测 + XFIXES 光标/剪贴板 + XTEST 注入），

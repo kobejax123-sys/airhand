@@ -115,6 +115,10 @@ pub enum ToAgent {
     SetLockOnEnd {
         on: bool,
     },
+    /// 托盘菜单里的"允许远程终端"（见 `crate::host::terminal`）：写进 config.toml，马上生效
+    SetTerminal {
+        on: bool,
+    },
     /// 控制台里改的中转服务器设置：写进 config.toml，被控端马上用新的设置重新连接，
     /// 然后在 [`AgentStatus::server`] 里告诉托盘（托盘的控制台随之换过去）。被控端自己再检查一遍
     SetServer {
@@ -346,6 +350,10 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
             let hub = hub.clone();
             let _ =
                 tokio::task::spawn_blocking(move || crate::host::set_lock_on_end(&hub, on)).await;
+        }
+        ToAgent::SetTerminal { on } => {
+            let hub = hub.clone();
+            let _ = tokio::task::spawn_blocking(move || crate::host::set_terminal(&hub, on)).await;
         }
         ToAgent::SetServer {
             server,
@@ -712,6 +720,14 @@ mod tests {
         assert_eq!(next().await.host.lock_on_end, Some(false));
         assert!(!crate::host::ending::lock_on_end());
         crate::host::ending::set_lock_on_end(true);
+
+        // 托盘菜单里打开"允许远程终端"：被控端记下，托盘里跟着变
+        send_line(&mut w, &ToAgent::SetTerminal { on: true })
+            .await
+            .unwrap();
+        assert_eq!(next().await.host.terminal, Some(true));
+        assert!(crate::host::terminal::allowed());
+        crate::host::terminal::set_allowed(false);
 
         send_line(&mut w, &ToAgent::NewCode).await.unwrap();
         let cmd = tokio::time::timeout(Duration::from_secs(5), cmd_rx.recv())

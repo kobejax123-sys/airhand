@@ -9,6 +9,7 @@
 //! | （无） | 托盘和控制台 | 登录的用户，用户自己的会话 |
 //! | `--service` | 系统服务：在控制台会话里启动被控端并看护它（[`service`]） | SYSTEM，会话 0 |
 //! | `--agent` | 被控端：连接服务器、采集画面和声音、注入键鼠、同步剪贴板（[`agent`]） | SYSTEM，控制台会话 |
+//! | `--terminal-host` | 远程终端：建伪控制台、启动 PowerShell，经管道和被控端交换输入输出（见 `host::terminal`） | 登录的用户 |
 //! | `--install` | 为所有用户安装：复制完文件后注册并启动服务 | 管理员 |
 //! | `--install-user` | 仅为当前用户安装：复制完文件后记下安装位置（见 [`user`]） | 用户自己 |
 //! | `--stop` | 升级：覆盖文件之前停下这一份 Airhand（服务、托盘），运行的是旧版本 | 安装时的身份 |
@@ -132,6 +133,7 @@ pub fn cli() -> Option<i32> {
             AGENT.store(true, std::sync::atomic::Ordering::Relaxed);
             return Some(agent::run(&args[1..]));
         }
+        "--terminal-host" => return Some(crate::host::terminal::windows::run_helper(&args[1..])),
         "--install" => {
             init_console_logging();
             install()
