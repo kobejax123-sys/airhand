@@ -36,7 +36,7 @@ quinn = { version = "0.11", default-features = false, features = ["runtime-tokio
 rand = "0.9"
 anyhow = "1"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "chrono"] }
 arboard = { version = "3", features = ["image-data"], default-features = false }
 # 剪贴板位图的传输格式（无损 RGBA PNG）
 png = "0.18"

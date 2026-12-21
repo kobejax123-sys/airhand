@@ -72,7 +72,7 @@ static GLOBALS: OnceLock<Globals> = OnceLock::new();
 
 /// 由服务管理器启动时的入口
 pub fn run() -> i32 {
-    super::init_debug_logging();
+    super::init_debug_logging(Some("airhand-service.log"));
     let mut name: Vec<u16> = SERVICE_NAME.encode_utf16().chain([0]).collect();
     let table = [
         SERVICE_TABLE_ENTRYW {

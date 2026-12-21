@@ -163,15 +163,15 @@ pub fn cli() -> Option<i32> {
         }
         // 标准输出是终端的输出：日志只写到 Windows 调试输出
         "--terminal" => {
-            init_debug_logging();
+            init_debug_logging(None);
             return Some(crate::host::terminal::helper::helper_main(&args[1..]));
         }
         "--terminal-window" => {
-            init_debug_logging();
+            init_debug_logging(None);
             return Some(crate::native_terminal::helper_main());
         }
         "--capture-window" => {
-            init_debug_logging();
+            init_debug_logging(None);
             crate::enable_dpi_awareness();
             return Some(crate::host::capture::window::helper_main(&args[1..]));
         }
@@ -196,8 +196,10 @@ fn init_console_logging() {
         .try_init();
 }
 
-/// 服务和被控端没有控制台：日志写到 Windows 调试输出，一条日志一次 `OutputDebugString`
-fn init_debug_logging() {
+/// 服务和被控端没有控制台：日志写到 Windows 调试输出，一条日志一次 `OutputDebugString`；
+/// `file` 不为空时同时写到日志文件（见 [`crate::log_file`]）
+fn init_debug_logging(file: Option<&str>) {
+    use tracing_subscriber::prelude::*;
     struct DebugOut(Vec<u8>);
     impl std::io::Write for DebugOut {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -220,12 +222,16 @@ fn init_debug_logging() {
         }
     }
     let filter = tracing_subscriber::EnvFilter::try_from_env("AIRHAND_LOG")
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,quinn=warn,quinn_proto=warn"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(|| DebugOut(Vec::new()))
-        .with_ansi(false)
-        .without_time()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(crate::DEFAULT_LOG));
+    let _ = tracing_subscriber::registry()
+        .with(filter)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(|| DebugOut(Vec::new()))
+                .with_ansi(false)
+                .without_time(),
+        )
+        .with(file.and_then(crate::log_file))
         .try_init();
 }
 

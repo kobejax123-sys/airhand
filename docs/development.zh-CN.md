@@ -145,7 +145,7 @@ target\release\airhand.exe --stop          # 重新构建之前先停止服务�
 target\release\airhand.exe --uninstall     # 删除服务和开机启动项
 ```
 
-服务和被控端的日志用 `OutputDebugString` 输出：以管理员身份运行 Sysinternals 的 DebugView，勾选 Capture → Capture Global Win32。要改日志级别，在 `HKLM\SYSTEM\CurrentControlSet\Services\Airhand` 下新建多字符串值 `Environment`，写入 `AIRHAND_LOG=debug`，然后重启服务。服务装着的时候，从别处启动的调试构建仍然在自己的进程里运行被控端（有自己的 `config.toml` 和控制码）。
+Windows 上的日志同时写到 `%ProgramData%\Airhand\`：桌面程序写 `airhand.log`，服务写 `airhand-service.log`，被控端写 `airhand-host.log`。启动时和文件写满 10 MB 时，把当前的日志改名为 `.old`，所以每种日志最多两份。服务和被控端的日志也用 `OutputDebugString` 输出，可以实时查看：以管理员身份运行 Sysinternals 的 DebugView，勾选 Capture → Capture Global Win32。默认级别是本项目的模块 `debug`、其余 `info`。要改日志级别，在 `HKLM\SYSTEM\CurrentControlSet\Services\Airhand` 下新建多字符串值 `Environment`，写入例如 `AIRHAND_LOG=info`，然后重启服务。服务装着的时候，从别处启动的调试构建仍然在自己的进程里运行被控端（有自己的 `config.toml` 和控制码）。
 
 验证 Windows 快速启动（#105）：在为所有用户安装的电脑上启用 Windows 快速启动，关闭 Airhand 的**开机自动启动**。分别在托盘仍运行和已选**退出 Airhand** 两种情况下，从开始菜单关机再开机（不是重启）。登录前、登录后都用已配对的设备尝试连接，应始终连不上；登录后 `Get-Service Airhand` 应显示 `Stopped`。手动打开 Airhand 后应能连接，锁屏不影响连接。再打开开机自动启动，关机再开机，登录前应可连接。
 

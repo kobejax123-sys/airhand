@@ -29,7 +29,7 @@ fn arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 pub fn run(args: &[String]) -> i32 {
-    super::init_debug_logging();
+    super::init_debug_logging(Some("airhand-host.log"));
     crate::enable_dpi_awareness();
     // 双显卡电脑上桌面复制要找对显卡：在用到 DXGI 之前
     crate::host::capture::ignore_gpu_preference();

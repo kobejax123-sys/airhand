@@ -1833,14 +1833,89 @@ fn record_login_item(s: login_item::State) {
     }
 }
 
+/// 默认日志级别（`AIRHAND_LOG` 未设置时）：本项目的模块 debug，其余 info，quinn warn
+pub(crate) const DEFAULT_LOG: &str =
+    "info,airhand_lib=debug,airhand_link=debug,airhand_proto=debug,quinn=warn,quinn_proto=warn";
+
+/// 日志时间用本机时区，精确到毫秒
+fn log_timer() -> tracing_subscriber::fmt::time::ChronoLocal {
+    tracing_subscriber::fmt::time::ChronoLocal::new("%Y-%m-%d %H:%M:%S%.3f".into())
+}
+
 fn init_logging() {
+    use tracing_subscriber::prelude::*;
     let filter = tracing_subscriber::EnvFilter::try_from_env("AIRHAND_LOG")
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,quinn=warn,quinn_proto=warn"));
-    // 只输出到 stderr，绝不写日志文件
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .try_init();
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(DEFAULT_LOG));
+    let logs = tracing_subscriber::registry()
+        .with(filter)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_timer(log_timer()),
+        );
+    #[cfg(windows)]
+    let logs = logs.with(log_file("airhand.log"));
+    let _ = logs.try_init();
+}
+
+/// Windows：写到 `%ProgramData%\Airhand\<name>`（系统服务和各用户都能写）。启动时和写满 [`LOG_MAX`] 时
+/// 把当前的改名为 `.old`，所以每种日志最多两份。写不了（比如文件是别的 Windows 账号建的）时不写文件
+#[cfg(windows)]
+pub(crate) fn log_file<S>(name: &str) -> Option<impl tracing_subscriber::Layer<S>>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    let dir = PathBuf::from(std::env::var_os("ProgramData")?).join("Airhand");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(name);
+    let file = LogFile::rotate(&path).ok()?;
+    Some(
+        tracing_subscriber::fmt::layer()
+            .with_writer(Mutex::new(LogFile { path, file, size: 0 }))
+            .with_timer(log_timer())
+            .with_ansi(false),
+    )
+}
+
+#[cfg(windows)]
+const LOG_MAX: u64 = 10 * 1024 * 1024;
+
+#[cfg(windows)]
+struct LogFile {
+    path: PathBuf,
+    file: std::fs::File,
+    size: u64,
+}
+
+#[cfg(windows)]
+impl LogFile {
+    fn rotate(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+        let mut old = path.as_os_str().to_owned();
+        old.push(".old");
+        let _ = std::fs::rename(path, old);
+        std::fs::File::create(path)
+    }
+}
+
+#[cfg(windows)]
+impl std::io::Write for LogFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        // 一条日志一次写入，所以只会在两条之间换文件
+        if self.size > 0
+            && self.size + buf.len() as u64 > LOG_MAX
+            && let Ok(file) = Self::rotate(&self.path)
+        {
+            self.file = file;
+            self.size = 0;
+        }
+        let n = self.file.write(buf)?;
+        self.size += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
 }
 
 /// Linux：收到 SIGTERM（注销/关机）、SIGINT（终端里按 Ctrl+C）、SIGHUP 时正常退出，照样清理临时目录。
