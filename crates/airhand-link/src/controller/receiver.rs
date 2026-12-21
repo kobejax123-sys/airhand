@@ -28,8 +28,8 @@ use crate::transport::{next_msg, open_datagram};
 pub enum FromHost {
     /// 控制通道、大块通道上的消息
     Control(HostMsg),
-    /// 回应 Ping（`HostDatagram::Pong`）：`t` 是 Ping 里的时刻
-    Pong(u64),
+    /// 回应 Ping（`HostDatagram::Pong`）：`t` 是 Ping 里的时刻，`direct` 表示是否从直连收到
+    Pong { t: u64, direct: bool },
     /// 第 `stream` 路的画面包（`airhand_proto::media` 格式：头 + 码流），解得了，原样交给界面。`arrived`：开始从网络上
     /// 到达的时刻（控制端的时钟，微秒，见 [`crate::wire::read_packet_timed`]），确认时带给被控端（见 `ControllerDatagram::Ack`）。
     /// `direct`：从直连来的
@@ -121,7 +121,12 @@ impl HostReceiver {
                 }
                 d = self.datagrams.0.recv(), if self.datagrams_open => match d {
                     Some((via, d)) => match open_datagram(&mut self.datagrams.1, &d) {
-                        Some(HostDatagram::Pong { t }) => return Ok(FromHost::Pong(t)),
+                        Some(HostDatagram::Pong { t }) => {
+                            return Ok(FromHost::Pong {
+                                t,
+                                direct: via == Via::Direct,
+                            });
+                        }
                         Some(HostDatagram::Probe { t }) => {
                             self.echo.send_on(via, &ControllerDatagram::Echo { t });
                         }

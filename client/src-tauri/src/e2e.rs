@@ -399,7 +399,7 @@ async fn e2e_roundtrip() {
                 }
                 continue;
             }
-            FromHost::Pong(_) => {
+            FromHost::Pong { .. } => {
                 rep.pongs += 1;
                 continue;
             }
