@@ -1834,12 +1834,13 @@ impl VideoEncoder for LinuxHwEncoder {
         &self.info
     }
 
-    fn set_bitrate(&mut self, kbps: u32) {
+    fn set_bitrate(&mut self, kbps: u32) -> bool {
         let now = Instant::now();
         match &mut self.mode {
             Mode::Nvenc { .. } => self.apply_nvenc_bitrate(kbps, now),
             Mode::Vaapi { rate, .. } => rate.set_target(vaapi_bitrate_prop(kbps), now),
         }
+        true
     }
 
     fn encode(&mut self, bgra: &[u8], mut force_key: bool) -> Result<Option<EncodedFrame>> {

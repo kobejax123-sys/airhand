@@ -130,7 +130,7 @@ impl VideoEncoder for Av1HighEncoder {
         &self.info
     }
 
-    fn set_bitrate(&mut self, kbps: u32) {
+    fn set_bitrate(&mut self, kbps: u32) -> bool {
         if self.cfg.rc_target_bitrate != kbps {
             let mut cfg = self.cfg;
             cfg.rc_target_bitrate = kbps;
@@ -138,8 +138,10 @@ impl VideoEncoder for Av1HighEncoder {
                 self.cfg = cfg;
             } else {
                 tracing::warn!(kbps, "libaom rejected the new bitrate");
+                return false;
             }
         }
+        true
     }
 
     fn encode(&mut self, bgra: &[u8], force_key: bool) -> Result<Option<EncodedFrame>> {

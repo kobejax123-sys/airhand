@@ -141,7 +141,8 @@ pub trait VideoEncoder {
     /// 会不重建编码器、不产生关键帧地直接生效；无法无关键帧调码率的后端（如 Linux VA-API）
     /// 可能延迟到持续变化或下次关键帧时再下发，并开启新 GOP（由 [`EncodedFrame::key`] 反映实际输出）。
     /// Linux NVENC 的码率持续变化一倍以上时还会按新码率重设 VBV，同样出一个关键帧。
-    fn set_bitrate(&mut self, kbps: u32);
+    /// 返回 false 表示编码器拒绝热更新，需重建才能生效。
+    fn set_bitrate(&mut self, kbps: u32) -> bool;
     /// 能控制几个长期参考帧的槽位（0：不能，丢了帧只能编关键帧，见 `airhand_link::refs`）
     fn ltr_slots(&self) -> u8 {
         0
@@ -413,8 +414,8 @@ impl Encoder {
         self.gpu
     }
 
-    pub fn set_bitrate(&mut self, kbps: u32) {
-        self.inner.set_bitrate(kbps);
+    pub fn set_bitrate(&mut self, kbps: u32) -> bool {
+        self.inner.set_bitrate(kbps)
     }
 
     /// 见 [`VideoEncoder::ltr_slots`]
