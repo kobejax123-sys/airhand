@@ -242,6 +242,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const MouseIcon = MOUSE_ICONS[s.mouseMode];
   // 同时看着好几个显示器（多屏）
   const showingAll = s.allDisplays && s.shown.length > 1;
+  const usingVirtual = (showingAll ? s.shown : [s.currentDisplay]).some((i) => s.displays[i]?.isVirtual);
   const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
   const rttClass = rtt == null ? "" : rtt < 60 ? "good" : rtt < 150 ? "ok" : "bad";
 
@@ -306,6 +307,15 @@ export function SessionView({ s }: { s: RemoteSession }) {
               <span className="tag-text">
                 {CODEC_LABEL[s.encoder.codec]} · {s.encoder.hardware ? t("session.hwEncoding") : t("session.swEncoding")}
               </span>
+            </span>
+          )}
+          {live && s.displays.length > 0 && (
+            <span
+              className={`tag ${usingVirtual ? "virtual" : ""}`}
+              title={t(usingVirtual ? "session.virtualDisplayHint" : "session.physicalDisplayHint")}
+            >
+              <IconMonitor size={13} />
+              <span className="tag-text">{t(usingVirtual ? "session.virtualDisplay" : "session.physicalDisplay")}</span>
             </span>
           )}
         </div>
@@ -420,6 +430,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                           <span>
                             {t("session.display", { n: d.index + 1 })}
                             {d.primary ? t("session.primary") : ""}
+                            {d.isVirtual ? t("session.virtualSuffix") : ""}
                             {popped && <span className="muted small block">{t("session.inWindow")}</span>}
                           </span>
                           <span className="muted small">

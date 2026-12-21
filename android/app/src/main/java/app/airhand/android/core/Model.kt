@@ -130,14 +130,27 @@ sealed interface ServerState {
     }
 }
 
-data class DisplayInfo(val index: Int, val name: String, val width: Int, val height: Int, val primary: Boolean) {
+data class DisplayInfo(
+    val index: Int,
+    val name: String,
+    val width: Int,
+    val height: Int,
+    val primary: Boolean,
+    val isVirtual: Boolean = false,
+) {
     fun toJson(): JSONObject = JSONObject()
         .put("index", index).put("name", name).put("x", 0).put("y", 0)
         .put("width", width).put("height", height).put("primary", primary)
+        .apply { if (isVirtual) put("isVirtual", true) }
 
     companion object {
         fun parse(o: JSONObject) = DisplayInfo(
-            o.optInt("index"), o.optString("name"), o.optInt("width"), o.optInt("height"), o.optBoolean("primary"),
+            o.optInt("index"),
+            o.optString("name"),
+            o.optInt("width"),
+            o.optInt("height"),
+            o.optBoolean("primary"),
+            o.optBoolean("isVirtual"),
         )
 
         fun parseList(a: JSONArray?): List<DisplayInfo> =

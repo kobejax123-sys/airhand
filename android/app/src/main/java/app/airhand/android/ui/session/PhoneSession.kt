@@ -623,6 +623,8 @@ private fun QuickControls(
     val extension by session.extensionDisplay.collectAsState()
     val rotateFromLandscape = extension?.takeIf { it.canRotate }?.size?.landscape ?: landscape
     val access by session.access.collectAsState()
+    val displays by session.displays.collectAsState()
+    val currentDisplay by session.currentDisplay.collectAsState()
 
     Row(Modifier.padding(start = 16.dp, top = 18.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         OsAvatar(hostOs, 40.dp)
@@ -643,6 +645,9 @@ private fun QuickControls(
         if (session.extension != null) stringResource(R.string.extension_mode) else null,
         encoder?.codec?.label,
         (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
+        displays.firstOrNull { it.index == currentDisplay }?.let {
+            stringResource(if (it.isVirtual) R.string.display_virtual else R.string.display_physical)
+        },
         stats?.let { "${it.fps.roundToInt()} fps" },
     ).joinToString(" · ")
     val connection = stats?.let { st ->
@@ -1029,8 +1034,13 @@ private fun Displays(session: RemoteSession, onDone: () -> Unit) {
             RadioButton(selected = d.index == current, onClick = null)
             Spacer(Modifier.width(12.dp))
             Column {
+                val labels = listOfNotNull(
+                    stringResource(R.string.display_n, d.index + 1),
+                    if (d.primary) stringResource(R.string.display_primary) else null,
+                    if (d.isVirtual) stringResource(R.string.display_virtual) else null,
+                )
                 Text(
-                    stringResource(R.string.display_n, d.index + 1) + if (d.primary) " · " + stringResource(R.string.display_primary) else "",
+                    labels.joinToString(" · "),
                     style = MaterialTheme.typography.bodyLarge,
                 )
                 Text("${d.width} × ${d.height}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

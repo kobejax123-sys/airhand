@@ -98,13 +98,18 @@ struct DisplayInfo: Equatable, Identifiable {
     var width: Int
     var height: Int
     var primary: Bool
+    var isVirtual: Bool = false
     var id: Int { index }
 
-    var json: JSON { ["index": index, "name": name, "x": 0, "y": 0, "width": width, "height": height, "primary": primary] }
+    var json: JSON {
+        var j: JSON = ["index": index, "name": name, "x": 0, "y": 0, "width": width, "height": height, "primary": primary]
+        if isVirtual { j["isVirtual"] = true }
+        return j
+    }
 
     static func parse(_ o: JSON) -> DisplayInfo {
         DisplayInfo(index: o.int("index") ?? 0, name: o.str("name") ?? "", width: o.int("width") ?? 0,
-                    height: o.int("height") ?? 0, primary: o.bool("primary"))
+                    height: o.int("height") ?? 0, primary: o.bool("primary"), isVirtual: o.bool("isVirtual"))
     }
 
     static func parseList(_ a: [Any]?) -> [DisplayInfo] { (a ?? []).compactMap { $0 as? JSON }.map(parse) }

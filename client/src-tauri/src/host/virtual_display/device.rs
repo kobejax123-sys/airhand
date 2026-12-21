@@ -133,30 +133,46 @@ fn open() -> Result<(Owned<HDEVINFO>, SP_DEVINFO_DATA)> {
 /// 启用 / 停用设备（持久的：重启之后还这样）。启用之后驱动读设置文件、报告虚拟显示器，Windows 要一两秒才认出它
 pub(super) fn set_enabled(on: bool) -> Result<()> {
     let (set, data) = open()?;
+    let action = if on { "enabling" } else { "disabling" };
+    prop_change(*set, &data, on, DICS_FLAG_GLOBAL)
+        .with_context(|| format!("{action} the virtual display"))?;
+    // 若设备在当前硬件配置里被单独停用（CSConfigFlags = 1），仅 DICS_FLAG_GLOBAL 不会清掉它，
+    // 设备会维持 CM_PROB_DISABLED；补一次 DICS_FLAG_CONFIGSPECIFIC 才能真正启用
+    if on && !enabled()? {
+        prop_change(*set, &data, true, DICS_FLAG_CONFIGSPECIFIC)
+            .with_context(|| "enabling the virtual display for the current profile")?;
+        ensure!(
+            enabled()?,
+            "the virtual display stayed disabled after enabling"
+        );
+    }
+    Ok(())
+}
+
+fn prop_change(
+    set: HDEVINFO,
+    data: &SP_DEVINFO_DATA,
+    on: bool,
+    scope: SETUP_DI_PROPERTY_CHANGE_SCOPE,
+) -> windows::core::Result<()> {
     let params = SP_PROPCHANGE_PARAMS {
         ClassInstallHeader: SP_CLASSINSTALL_HEADER {
             cbSize: size_of::<SP_CLASSINSTALL_HEADER>() as u32,
             InstallFunction: DIF_PROPERTYCHANGE,
         },
         StateChange: if on { DICS_ENABLE } else { DICS_DISABLE },
-        Scope: DICS_FLAG_GLOBAL,
+        Scope: scope,
         HwProfile: 0,
     };
     unsafe {
         SetupDiSetClassInstallParamsW(
-            *set,
-            Some(&data),
+            set,
+            Some(data),
             Some(&params.ClassInstallHeader),
             size_of::<SP_PROPCHANGE_PARAMS>() as u32,
         )?;
-        SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, *set, Some(&data)).with_context(|| {
-            format!(
-                "{} the virtual display",
-                if on { "enabling" } else { "disabling" }
-            )
-        })?;
+        SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set, Some(data))
     }
-    Ok(())
 }
 
 /// 防窥撤下了本机的显示器、还没恢复（进程意外退出时下次启动按它恢复，见 `super::recover`）

@@ -9,7 +9,7 @@ import { sessionStateText } from "../lib/messages";
 import type { Popout } from "../lib/popout";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, useSession, useSessionTitle, useStore } from "../lib/store";
-import { IconPopIn, IconWarn } from "./Icons";
+import { IconMonitor, IconPopIn, IconWarn } from "./Icons";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { SystemShortcuts } from "./SystemShortcuts";
 import { ApplicationStatus } from "./ApplicationPanel";
@@ -62,6 +62,15 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
       {!seamless && <SessionToolbar fullscreen={fullscreen} popout application={s.application}>
         <span className={`dot ${s.state}`} />
         <span className="popout-title ellipsis" title={title}>{title}</span>
+        {live && s.displays[display] && (
+          <span
+            className={`tag ${s.displays[display].isVirtual ? "virtual" : ""}`}
+            title={t(s.displays[display].isVirtual ? "session.virtualDisplayHint" : "session.physicalDisplayHint")}
+          >
+            <IconMonitor size={13} />
+            <span className="tag-text">{t(s.displays[display].isVirtual ? "session.virtualDisplay" : "session.physicalDisplay")}</span>
+          </span>
+        )}
         <span className="popout-stats">
           {live ? `${Math.round(st.fps)} fps · ${rtt != null ? rtt : "—"} ms` : sessionStateText(s)}
         </span>

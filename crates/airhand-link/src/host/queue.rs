@@ -287,6 +287,7 @@ mod tests {
             width: 1920,
             height: 1080,
             primary: true,
+            is_virtual: false,
         }
     }
 

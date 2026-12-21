@@ -93,6 +93,7 @@ impl Output {
             width,
             height,
             primary: index == 0,
+            is_virtual: false,
         })
     }
 }

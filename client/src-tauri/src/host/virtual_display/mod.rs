@@ -928,6 +928,19 @@ pub fn virtual_screen() -> VirtualScreen {
     VirtualScreen::default()
 }
 
+/// 桌面上的虚拟显示器的名字（和 `DisplayInfo::name` 一样，例如 `DISPLAY19`），补屏、防窥、扩展屏都算。
+/// 要查显示设置，放在不挡异步任务的线程上调用
+pub fn virtual_name() -> Option<String> {
+    #[cfg(windows)]
+    {
+        topology::virtual_name()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// 进程启动时（还没有会话）、卸载时：上次意外退出没恢复的恢复掉（见模块说明）
 pub fn recover() {
     #[cfg(windows)]

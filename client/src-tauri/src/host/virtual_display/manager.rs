@@ -52,6 +52,8 @@ fn run() {
     let mut failures = 0u32;
     // 连着几次查不到显示设置了
     let mut look_failures = 0u32;
+    // 连着几次启用虚拟显示器没起来
+    let mut enable_failures = 0u32;
     // 最近看到的本机主显示器的分辨率：虚拟显示器用一样的
     let mut mode = Mode::default();
     let mut primary_scale = None;
@@ -284,6 +286,9 @@ fn run() {
                 Err(e) => warn!("can't position the extended display: {e:#}"),
             }
         }
+        if step != Step::Enable {
+            enable_failures = 0;
+        }
         let mut busy = true;
         match step {
             Step::Idle => {
@@ -309,7 +314,9 @@ fn run() {
                 if wants.capture == Capture::Empty && !still_empty() {
                     continue;
                 }
-                info!(?target, gpu, capture = ?wants.capture, ?facts, "enabling the virtual display");
+                if enable_failures == 0 || enable_failures.is_multiple_of(LOOK_TRIES) {
+                    info!(?target, gpu, capture = ?wants.capture, ?facts, "enabling the virtual display");
+                }
                 if let Err(e) = device::write_settings(target, &gpu, Some(mode)) {
                     warn!("{e:#}");
                 }
@@ -319,13 +326,17 @@ fn run() {
                 }
                 match result {
                     Ok(()) => {
+                        enable_failures = 0;
                         enabled_at = Some(Instant::now());
                         configured = Some(target);
                         mode_set = false;
                         bump();
                     }
                     Err(e) => {
-                        warn!("{e:#}");
+                        enable_failures += 1;
+                        if enable_failures == 1 || enable_failures.is_multiple_of(LOOK_TRIES) {
+                            warn!("{e:#}");
+                        }
                         if wants.privacy {
                             fail(crate::host::capture::wire_detail(&e));
                         } else if wants.extend {
@@ -449,7 +460,9 @@ fn run() {
                 break;
             }
         }
-        let period = if busy {
+        let period = if enable_failures >= LOOK_TRIES {
+            Duration::from_secs(5)
+        } else if busy {
             BUSY
         } else if wants.privacy || wants.sessions || enabled == Some(true) {
             WATCH
