@@ -442,6 +442,7 @@ const en: Record<MsgKey, Msg> = {
   "route.relayOnlyHint": "Send all traffic through the relay without trying hole punching or direct connections.",
   "route.active": "In use",
   "route.round": "Attempt",
+  "route.connectedFor": "Connected for",
   "route.family": "Direct protocol",
   "route.local": "Relay sees · Controller",
   "route.peer": "Relay sees · Host",

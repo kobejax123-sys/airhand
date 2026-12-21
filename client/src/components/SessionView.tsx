@@ -300,7 +300,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               <span className="muted">{sessionStateText(s)}</span>
             )}
           </div>
-          {live && st.direct !== null && <RouteIndicator direct={st.direct} route={st.route} target={s} />}
+          {live && st.direct !== null && <RouteIndicator direct={st.direct} route={st.route} target={s} connectedAt={s.connectedAt} />}
           {s.encoder && live && (
             <span className={`tag ${s.encoder.hardware ? "hw" : ""}`} title={s.encoder.name}>
               <IconCpu size={13} />

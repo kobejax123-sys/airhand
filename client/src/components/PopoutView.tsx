@@ -74,7 +74,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         <span className="popout-stats">
           {live ? `${Math.round(st.fps)} fps · ${rtt != null ? rtt : "—"} ms` : sessionStateText(s)}
         </span>
-        {live && st.direct !== null && <RouteIndicator direct={st.direct} route={st.route} target={p} popout />}
+        {live && st.direct !== null && <RouteIndicator direct={st.direct} route={st.route} target={p} connectedAt={s.connectedAt} popout />}
         <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} />
         <AnnotationToggle s={s} screen={p.screen} />
         <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen)} />

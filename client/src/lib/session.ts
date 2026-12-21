@@ -201,6 +201,8 @@ export class RemoteSession implements GamepadTarget {
   hostActions: SystemAction[] = [];
   encoder: EncoderState | null = null;
   stats = initialStats();
+  /** 本次连上的时刻（performance.now()，未处于已连接状态时为 null） */
+  connectedAt: number | null = null;
   /** 画面上方的提示（显示时才变成文字，见 messages.ts） */
   notice: SessionNotice | null = null;
   /** 切换前后台或重连时，对方可能会再次上报同一问题。 */
@@ -718,6 +720,7 @@ export class RemoteSession implements GamepadTarget {
   private scheduleRetry(reason: Problem | null) {
     if (this.disposed) return;
     this.sid = null;
+    this.connectedAt = null;
     this.stopUsbVideo();
     this.syncAudio();
     this.syncMic();
@@ -786,6 +789,7 @@ export class RemoteSession implements GamepadTarget {
   reconnect() {
     if (this.disposed) return;
     this.retries = 0;
+    this.connectedAt = null;
     this.state = "reconnecting";
     this.emit();
     this.retryNow();
@@ -805,6 +809,7 @@ export class RemoteSession implements GamepadTarget {
     clearTimeout(this.viewTimer);
     if (this.sid !== null) this.command({ cmd: "disconnect", sid: this.sid });
     this.sid = null;
+    this.connectedAt = null;
     this.state = "closed";
     this.audio.disable();
     this.syncMic();
@@ -822,6 +827,7 @@ export class RemoteSession implements GamepadTarget {
     switch (ev.type) {
       case "hello":
         this.state = "live";
+        this.connectedAt = performance.now();
         this.hostName = ev.hostname;
         this.hostOs = ev.os;
         this.hostPlatform = ev.platform;
@@ -1010,6 +1016,7 @@ export class RemoteSession implements GamepadTarget {
         } else {
           // 对方主动断开：不自动重连
           this.sid = null;
+          this.connectedAt = null;
           this.stopUsbVideo();
           this.syncAudio();
           this.syncMic();
@@ -2531,4 +2538,14 @@ function sameQuality(a: QualitySettings, b: QualitySettings): boolean {
   return a.fps === b.fps && a.bitrateKbps === b.bitrateKbps && a.maxShort === b.maxShort
     && a.adaptive === b.adaptive && a.codec === b.codec
     && !!a.drawCursor === !!b.drawCursor && !!a.videoPaused === !!b.videoPaused;
+}
+
+/** 把毫秒时长格式化成 MM:SS（满一小时为 H:MM:SS） */
+export function formatDuration(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(totalSec / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`;
 }

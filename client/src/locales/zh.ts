@@ -454,6 +454,7 @@ export default {
   "route.relayOnlyHint": "所有数据都经过中转服务器，不尝试打洞或直连。",
   "route.active": "使用中",
   "route.round": "尝试轮次",
+  "route.connectedFor": "已连接",
   "route.family": "直连协议",
   "route.local": "中转观测 · 控制端",
   "route.peer": "中转观测 · 被控端",

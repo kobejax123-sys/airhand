@@ -1,6 +1,7 @@
-import { useCallback, useId, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import type { RoutePolicy, RouteStats } from "../lib/api";
 import { useT } from "../lib/i18n";
+import { formatDuration } from "../lib/session";
 import { store, useStore } from "../lib/store";
 import { IconCheck, IconChevron, IconLink, IconServer, IconSettings } from "./Icons";
 import { Popover } from "./Popover";
@@ -38,11 +39,23 @@ function latency(ms: number | null) {
   return ms === null ? "—" : `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms`;
 }
 
+/** 本次已连接时长：弹出框打开时每秒刷新一次 */
+function ConnectedDuration({ since }: { since: number }) {
+  const [now, setNow] = useState(() => performance.now());
+  useEffect(() => {
+    setNow(performance.now());
+    const id = window.setInterval(() => setNow(performance.now()), 1000);
+    return () => clearInterval(id);
+  }, [since]);
+  return <>{formatDuration(now - since)}</>;
+}
+
 /** 当前媒体路径和选路偏好分开显示。单独窗口里只读诊断，不把用户切回主窗口。 */
-export function RouteIndicator({ route, direct, target, popout = false }: {
+export function RouteIndicator({ route, direct, target, connectedAt, popout = false }: {
   route?: RouteStats;
   direct: boolean;
   target: { focus(): void };
+  connectedAt: number | null;
   popout?: boolean;
 }) {
   const t = useT();
@@ -69,6 +82,11 @@ export function RouteIndicator({ route, direct, target, popout = false }: {
               {route && <span>{t(`route.${route.policy}`)}</span>}
             </div>
             <p role="status">{route ? t(`route.state.${route.state}`) : label}</p>
+            {connectedAt !== null && (
+              <dl className="route-info">
+                <div><dt>{t("route.connectedFor")}</dt><dd><ConnectedDuration since={connectedAt} /></dd></div>
+              </dl>
+            )}
             {route && route.policy !== "relayOnly" && (
               <>
                 <dl className="route-times">
