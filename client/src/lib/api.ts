@@ -14,6 +14,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { tauriBackend } from "./backend/tauri";
 import { webBackend } from "./backend/web";
 import type { MediaView, ViewOutput } from "./console";
+import type { EnhanceLevel } from "./enhance";
 import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
 import type { ThemePref } from "./theme";
@@ -803,6 +804,10 @@ export interface Backend {
   saveWallpaper(value: Wallpaper): Promise<void>;
   /** 桌面版在 config.toml 里记住软件光标开关；网页版由 store 写入浏览器存储。 */
   saveSoftwareCursor?(on: boolean): Promise<void>;
+  /** 桌面版在 config.toml 里记住画面增强；网页版由 store 写入浏览器存储。 */
+  saveEnhance?(level: EnhanceLevel): Promise<void>;
+  /** 桌面版在 config.toml 里记住连接路线偏好；网页版由 store 写入浏览器存储。 */
+  saveRoute?(policy: RoutePolicy): Promise<void>;
   savePlayRemoteSound?(on: boolean): Promise<void>;
   saveNativeTerminal?(on: boolean): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */

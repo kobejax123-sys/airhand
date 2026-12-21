@@ -98,6 +98,8 @@ pub struct AppState {
     /// 控制台关闭再打开时沿用上次的控制端偏好。
     software_cursor: AtomicBool,
     play_remote_sound: AtomicBool,
+    enhance: Mutex<config::EnhanceLevel>,
+    route: Mutex<config::RoutePolicy>,
 }
 
 #[cfg(windows)]
@@ -111,6 +113,8 @@ impl AppState {
             ToAgent::SetTheme { .. }
                 | ToAgent::SetSoftwareCursor { .. }
                 | ToAgent::SetPlayRemoteSound { .. }
+                | ToAgent::SetEnhance { .. }
+                | ToAgent::SetRoute { .. }
         );
         match &self.services.lock().unwrap().host {
             Some(Hosting::Service(link)) if connected || queued => {
@@ -311,6 +315,8 @@ fn show_console_window(app: &AppHandle) {
     let theme = *state.theme.lock().unwrap();
     let software_cursor = state.software_cursor.load(Ordering::Relaxed);
     let play_remote_sound = state.play_remote_sound.load(Ordering::Relaxed);
+    let enhance = *state.enhance.lock().unwrap();
+    let route = *state.route.lock().unwrap();
     // Windows 上在主线程同步创建 WebView2 可能死锁，放到异步任务中创建
     tauri::async_runtime::spawn(async move {
         let handle = app.clone();
@@ -351,9 +357,13 @@ fn show_console_window(app: &AppHandle) {
                 "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; \
                  window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor}; \
                  window.__AIRHAND_PLAY_REMOTE_SOUND__ = {play_remote_sound}; \
-                 window.__AIRHAND_NATIVE_TERMINAL__ = {native_terminal};",
+                 window.__AIRHAND_NATIVE_TERMINAL__ = {native_terminal}; \
+                 window.__AIRHAND_ENHANCE__ = {:?}; \
+                 window.__AIRHAND_ROUTE__ = {:?};",
                 i18n::current().code(),
-                theme.code()
+                theme.code(),
+                enhance.code(),
+                route.code()
             ))
             .inner_size(size.width, size.height)
             .min_inner_size(min.width, min.height)
@@ -1044,6 +1054,34 @@ async fn set_play_remote_sound(state: tauri::State<'_, AppState>, on: bool) -> R
         .map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
+/// 控制台画质面板里的画面增强（控制端显示偏好）：写进 config.toml，建窗时注入
+#[tauri::command]
+async fn set_enhance(state: tauri::State<'_, AppState>, level: config::EnhanceLevel) -> Result<(), Problem> {
+    *state.enhance.lock().unwrap() = level;
+    #[cfg(windows)]
+    if state.service_mode {
+        return state.send_to_service(winsvc::ipc::ToAgent::SetEnhance { level });
+    }
+    tauri::async_runtime::spawn_blocking(move || config::save_enhance(level))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+/// 控制台连接诊断里的连接路线偏好（控制端偏好）：写进 config.toml，建窗时注入
+#[tauri::command]
+async fn set_route(state: tauri::State<'_, AppState>, policy: config::RoutePolicy) -> Result<(), Problem> {
+    *state.route.lock().unwrap() = policy;
+    #[cfg(windows)]
+    if state.service_mode {
+        return state.send_to_service(winsvc::ipc::ToAgent::SetRoute { policy });
+    }
+    tauri::async_runtime::spawn_blocking(move || config::save_route(policy))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
 const NATIVE_TERMINAL_PREF: &str = "native-terminal.json";
 static NATIVE_TERMINAL_PREF_LOCK: Mutex<()> = Mutex::new(());
 
@@ -1381,6 +1419,8 @@ pub fn run() {
             theme: Mutex::new(config::settings().theme),
             software_cursor: AtomicBool::new(config::settings().software_cursor),
             play_remote_sound: AtomicBool::new(config::settings().play_remote_sound),
+            enhance: Mutex::new(config::settings().enhance),
+            route: Mutex::new(config::settings().route),
         })
         .invoke_handler(tauri::generate_handler![
             console_url,
@@ -1390,6 +1430,8 @@ pub fn run() {
             wallpaper::wallpaper_save,
             set_software_cursor,
             set_play_remote_sound,
+            set_enhance,
+            set_route,
             set_native_terminal,
             host_state,
             read_terminal,

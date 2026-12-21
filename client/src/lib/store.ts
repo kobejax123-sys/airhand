@@ -1,5 +1,5 @@
 // 全局状态：标签（主页 / 多屏总览 / 会话）、设置页、我的设备、本机（被控端）、服务器状态等。
-// 桌面版的"我的设备"、软件光标和播放声音偏好保存在 config.toml 里；画面增强、本地光标、滚屏方式、悬浮条位置是这台电脑自己显示的偏好，
+// 桌面版的"我的设备"、软件光标、播放声音、画面增强和连接路线偏好保存在 config.toml 里；本地光标、滚屏方式、悬浮条位置是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
 import { api } from "./api";
@@ -140,7 +140,10 @@ const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
 const ROUTE_KEY = "airhand.route";
 
+/** 上次选的连接路线（桌面版建窗时注入，网页版读浏览器存储；读不到就是自动） */
 function loadRoute(): RoutePolicy {
+  const saved = injected.__AIRHAND_ROUTE__;
+  if (saved === "auto" || saved === "preferDirect" || saved === "relayOnly") return saved;
   try {
     const v = globalThis.localStorage?.getItem(ROUTE_KEY);
     return v === "preferDirect" || v === "relayOnly" ? v : "auto";
@@ -159,8 +162,10 @@ function loadToolbarEdge(): ToolbarEdge {
   }
 }
 
-/** 上次选的画面增强（读不到就是关） */
+/** 上次选的画面增强（桌面版建窗时注入，网页版读浏览器存储；读不到就是关） */
 export function loadEnhance(): EnhanceLevel {
+  const saved = ENHANCE_LEVELS.find((l) => l === injected.__AIRHAND_ENHANCE__);
+  if (saved) return saved;
   try {
     const v = globalThis.localStorage?.getItem(ENHANCE_KEY);
     return ENHANCE_LEVELS.find((l) => l === v) ?? "off";
@@ -183,6 +188,8 @@ const injected = globalThis as {
   __AIRHAND_SOFTWARE_CURSOR__?: boolean;
   __AIRHAND_PLAY_REMOTE_SOUND__?: boolean;
   __AIRHAND_NATIVE_TERMINAL__?: boolean;
+  __AIRHAND_ENHANCE__?: string;
+  __AIRHAND_ROUTE__?: string;
   __AIRHAND_METAL_CODECS__?: unknown;
 };
 function loadToggle(key: string, saved: boolean | undefined, fallback: boolean): boolean {
@@ -402,7 +409,8 @@ export const store = {
   },
   setImmersive: (immersive: boolean) => set({ immersive }),
   setRoute: (route: RoutePolicy) => {
-    saveLocal(ROUTE_KEY, route);
+    if (api.saveRoute) void api.saveRoute(route).catch(console.warn);
+    else saveLocal(ROUTE_KEY, route);
     set({ route });
   },
   setPlayRemoteSound: async (playRemoteSound: boolean) => {
@@ -424,10 +432,11 @@ export const store = {
     saveLocal(TOOLBAR_EDGE_KEY, toolbarEdge);
     set({ toolbarEdge });
   },
-  /** 画面增强：记下来，所有会话马上按它重画 */
+  /** 画面增强：记下来（桌面版写进 config.toml），所有会话马上按它重画 */
   setEnhance: (enhance: EnhanceLevel) => {
     if (enhance === state.enhance) return;
-    saveLocal(ENHANCE_KEY, enhance);
+    if (api.saveEnhance) void api.saveEnhance(enhance).catch(console.warn);
+    else saveLocal(ENHANCE_KEY, enhance);
     set({ enhance });
     for (const s of state.sessions.filter(isDesktop)) s.refreshLayout();
   },

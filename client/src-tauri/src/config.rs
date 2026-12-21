@@ -163,6 +163,67 @@ impl PrivacyPolicy {
     }
 }
 
+/// 控制端的画面增强强度（控制端显示偏好，`enhance`，在画质面板里切换时写入；画面处理见 `client/src/lib/enhance.ts`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EnhanceLevel {
+    #[default]
+    Off,
+    Low,
+    Medium,
+    High,
+}
+
+impl EnhanceLevel {
+    pub fn code(self) -> &'static str {
+        match self {
+            EnhanceLevel::Off => "off",
+            EnhanceLevel::Low => "low",
+            EnhanceLevel::Medium => "medium",
+            EnhanceLevel::High => "high",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(EnhanceLevel::Off),
+            "low" => Some(EnhanceLevel::Low),
+            "medium" => Some(EnhanceLevel::Medium),
+            "high" => Some(EnhanceLevel::High),
+            _ => None,
+        }
+    }
+}
+
+/// 控制端的连接路线偏好（`route`，在连接诊断里切换时写入；发起连接时由控制台读取）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RoutePolicy {
+    #[default]
+    Auto,
+    PreferDirect,
+    RelayOnly,
+}
+
+impl RoutePolicy {
+    pub fn code(self) -> &'static str {
+        match self {
+            RoutePolicy::Auto => "auto",
+            RoutePolicy::PreferDirect => "preferDirect",
+            RoutePolicy::RelayOnly => "relayOnly",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(RoutePolicy::Auto),
+            "preferdirect" => Some(RoutePolicy::PreferDirect),
+            "relayonly" => Some(RoutePolicy::RelayOnly),
+            _ => None,
+        }
+    }
+}
+
 /// 进程启动时读到的配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -180,6 +241,10 @@ pub struct Settings {
     pub software_cursor: bool,
     /// 新会话是否在控制端播放远程声音，与被控端扬声器静音无关。
     pub play_remote_sound: bool,
+    /// 控制端的画面增强强度（控制端显示偏好）。在画质面板里切换时写入（[`save_enhance`]）
+    pub enhance: EnhanceLevel,
+    /// 控制端的连接路线偏好（控制端偏好）。在连接诊断里切换时写入（[`save_route`]）
+    pub route: RoutePolicy,
     /// Windows 被控端是否接入虚拟 USB 键鼠。关闭时只用 SendInput，不影响手柄和麦克风。
     #[cfg(windows)]
     pub usb_keyboard_mouse: bool,
@@ -241,6 +306,8 @@ impl Default for Settings {
             theme: crate::theme::Theme::default(),
             software_cursor: false,
             play_remote_sound: true,
+            enhance: EnhanceLevel::Off,
+            route: RoutePolicy::Auto,
             #[cfg(windows)]
             usb_keyboard_mouse: true,
             privacy_policy: PrivacyPolicy::Manual,
@@ -452,6 +519,18 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(on) = doc.get("play_remote_sound").and_then(Item::as_bool) {
         s.play_remote_sound = on;
+    }
+    if let Some(v) = doc.get("enhance").and_then(Item::as_str) {
+        match EnhanceLevel::from_code(v) {
+            Some(p) => s.enhance = p,
+            None => warn!("config.toml: unknown enhance {v:?}, using off"),
+        }
+    }
+    if let Some(v) = doc.get("route").and_then(Item::as_str) {
+        match RoutePolicy::from_code(v) {
+            Some(p) => s.route = p,
+            None => warn!("config.toml: unknown route {v:?}, using auto"),
+        }
     }
     #[cfg(target_os = "linux")]
     {
@@ -953,6 +1032,20 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("play_remote_sound").and_then(Item::as_bool) {
         put_play_remote_sound(&mut doc, on);
     }
+    if let Some(p) = old
+        .get("enhance")
+        .and_then(Item::as_str)
+        .and_then(EnhanceLevel::from_code)
+    {
+        put_enhance(&mut doc, p);
+    }
+    if let Some(p) = old
+        .get("route")
+        .and_then(Item::as_str)
+        .and_then(RoutePolicy::from_code)
+    {
+        put_route(&mut doc, p);
+    }
     #[cfg(windows)]
     if let Some(on) = old.get("usb_keyboard_mouse").and_then(Item::as_bool) {
         put_usb_keyboard_mouse(&mut doc, on);
@@ -1330,6 +1423,38 @@ fn put_play_remote_sound(doc: &mut DocumentMut, on: bool) {
         tr!(
             "# 控制端连接时播放远程声音（默认开启）\n",
             "# Play remote sound when connecting (on by default)\n"
+        )
+    });
+}
+
+pub fn save_enhance(level: EnhanceLevel) -> Result<()> {
+    edit(|doc| {
+        put_enhance(doc, level);
+        Ok(())
+    })
+}
+
+fn put_enhance(doc: &mut DocumentMut, level: EnhanceLevel) {
+    put_setting(doc, "enhance", toml_edit::value(level.code()), || {
+        tr!(
+            "# 控制端的画面增强：\"off\"（关，默认）、\"low\"、\"medium\"、\"high\"，在画质面板里切换时记下\n",
+            "# Controller picture enhancement: \"off\" (default), \"low\", \"medium\", \"high\"; saved when switched in the quality panel\n"
+        )
+    });
+}
+
+pub fn save_route(policy: RoutePolicy) -> Result<()> {
+    edit(|doc| {
+        put_route(doc, policy);
+        Ok(())
+    })
+}
+
+fn put_route(doc: &mut DocumentMut, policy: RoutePolicy) {
+    put_setting(doc, "route", toml_edit::value(policy.code()), || {
+        tr!(
+            "# 控制端的连接路线：\"auto\"（默认）、\"preferDirect\"（优先直连）、\"relayOnly\"（仅中转），在连接诊断里切换时记下\n",
+            "# Controller route preference: \"auto\" (default), \"preferDirect\", \"relayOnly\"; saved when switched in the route panel\n"
         )
     });
 }

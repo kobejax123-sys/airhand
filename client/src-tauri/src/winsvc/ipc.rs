@@ -120,6 +120,14 @@ pub enum ToAgent {
     SetPlayRemoteSound {
         on: bool,
     },
+    /// 控制端的画面增强偏好，只写进 config.toml（画面处理在 `client/src/lib/enhance.ts`）。
+    SetEnhance {
+        level: crate::config::EnhanceLevel,
+    },
+    /// 控制端的连接路线偏好，只写进 config.toml（发起连接时由控制台读取）。
+    SetRoute {
+        policy: crate::config::RoutePolicy,
+    },
     /// 主窗口的设置里的"结束远程后锁屏"（见 `crate::host::ending`）：写进 config.toml，马上生效
     SetLockOnEnd {
         on: bool,
@@ -434,6 +442,22 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
                 Err(e) => warn!("can't save the remote sound preference: {e}"),
             }
         }
+        ToAgent::SetEnhance { level } => {
+            let r = tokio::task::spawn_blocking(move || crate::config::save_enhance(level)).await;
+            match r {
+                Ok(Ok(())) => debug!(?level, "enhance preference saved"),
+                Ok(Err(e)) => warn!("can't save the enhance preference: {e:#}"),
+                Err(e) => warn!("can't save the enhance preference: {e}"),
+            }
+        }
+        ToAgent::SetRoute { policy } => {
+            let r = tokio::task::spawn_blocking(move || crate::config::save_route(policy)).await;
+            match r {
+                Ok(Ok(())) => debug!(?policy, "route preference saved"),
+                Ok(Err(e)) => warn!("can't save the route preference: {e:#}"),
+                Err(e) => warn!("can't save the route preference: {e}"),
+            }
+        }
         ToAgent::SetLockOnEnd { on } => {
             let hub = hub.clone();
             let _ =
@@ -620,6 +644,8 @@ async fn run(
     let mut theme = None;
     let mut software_cursor = None;
     let mut play_remote_sound = None;
+    let mut enhance = None;
+    let mut route = None;
     let mut update = None;
     loop {
         match open(&name) {
@@ -629,6 +655,8 @@ async fn run(
                     theme.take(),
                     software_cursor.take(),
                     play_remote_sound.take(),
+                    enhance.take(),
+                    route.take(),
                     update.take(),
                 ];
                 if let Err(e) =
@@ -656,6 +684,8 @@ async fn run(
                 ToAgent::SetTheme { .. } => theme = Some(msg),
                 ToAgent::SetSoftwareCursor { .. } => software_cursor = Some(msg),
                 ToAgent::SetPlayRemoteSound { .. } => play_remote_sound = Some(msg),
+                ToAgent::SetEnhance { .. } => enhance = Some(msg),
+                ToAgent::SetRoute { .. } => route = Some(msg),
                 ToAgent::SetUpdate { .. } => update = Some(msg),
                 _ => {}
             }
@@ -750,7 +780,7 @@ async fn talk(
     rx: &mut mpsc::UnboundedReceiver<ToAgent>,
     reads: &mut mpsc::Receiver<TerminalRead>,
     seen_running: &mut bool,
-    first: [Option<ToAgent>; 5],
+    first: [Option<ToAgent>; 7],
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();
