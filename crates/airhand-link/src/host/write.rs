@@ -61,8 +61,18 @@ pub(super) async fn write_all(w: Writers) -> Result<()> {
         })
         .collect();
     tokio::try_join!(
-        write_lane(control, ctl_rx, ctl_sealer, Some(paths.clone())),
-        write_lane(bulk, bulk_rx, bulk_sealer, None),
+        write_lane(
+            control,
+            ctl_rx,
+            ctl_sealer,
+            Some((paths.clone(), SessionLane::Control))
+        ),
+        write_lane(
+            bulk,
+            bulk_rx,
+            bulk_sealer,
+            Some((paths.clone(), SessionLane::Bulk))
+        ),
         try_join_all(video),
         write_audio(paths, session_id, audio_rx, audio_sealer)
     )?;
@@ -332,7 +342,7 @@ mod tests {
         let (relay, relay_peer) = crate::tests::quic_pair().await;
         let (direct, direct_peer) = crate::tests::quic_pair().await;
         let paths = Paths::new(relay.clone());
-        let mirror = paths.attach(direct.clone(), direct.open_uni().await.unwrap());
+        let mirror = paths.attach(direct.clone(), direct.open_uni().await.unwrap(), None);
         drop(mirror);
         paths.set_media(Via::Direct);
         let broken = paths.broken();
@@ -584,5 +594,75 @@ mod tests {
         assert_eq!(streams.abandon(1), 1);
         assert_eq!(left(&streams), [1]);
         assert_eq!(streams.abandon(1), 0);
+    }
+
+    /// 直连通着时大块消息也从直连发一份：直连先送到就用它，中转上后到的那份被去重丢掉
+    #[tokio::test]
+    async fn bulk_frames_mirror_to_direct_and_dedup() {
+        use crate::lanes::{Inbox, Via, accept_direct, open_lane};
+        use airhand_proto::framing;
+        use airhand_proto::session::HostMsg;
+        const SID: u64 = 12;
+        let (relay, relay_peer) = crate::tests::quic_pair().await;
+        let (direct, direct_peer) = crate::tests::quic_pair().await;
+        let inbox = Inbox::new();
+        let paths = Paths::new(relay.clone());
+        let ctl_direct = open_lane(&direct, SID, SessionLane::Control).await.unwrap();
+        let bulk_direct = open_lane(&direct, SID, SessionLane::Bulk).await.unwrap();
+        let _accept = crate::tasks::OwnedTask(tokio::spawn(accept_direct(
+            direct_peer,
+            SID,
+            inbox.feed.clone(),
+            None,
+        )));
+        let _mirror = crate::tasks::OwnedTask(tokio::spawn(paths.attach(
+            direct.clone(),
+            ctl_direct,
+            Some(bulk_direct),
+        )));
+
+        // 中转上的流先扣住，只读走会话头
+        let relay_bulk = open_lane(&relay, SID, SessionLane::Bulk).await.unwrap();
+        let mut relay_recv = relay_peer.accept_uni().await.unwrap();
+        let mut header = [0u8; airhand_proto::SessionHeader::LEN];
+        relay_recv.read_exact(&mut header).await.unwrap();
+
+        let (sealer, opener) = crate::secure::test_lane(true);
+        let mut merge = Merge::new(SessionLane::Bulk, opener, inbox.bulk);
+        let (tx, rx) = mpsc::channel(4);
+        let _writer = crate::tasks::OwnedTask(tokio::spawn(crate::transport::write_lane(
+            relay_bulk,
+            rx,
+            sealer,
+            Some((paths, SessionLane::Bulk)),
+        )));
+        let msg = framing::encode_with_spare(
+            &HostMsg::Clipboard {
+                text: "hello direct bulk".into(),
+            },
+            airhand_proto::handshake::SEAL_OVERHEAD,
+        );
+        tx.send(Bytes::from(msg)).await.unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(5), merge.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(
+            frame.direct,
+            "the bulk frame should arrive on the direct path"
+        );
+        assert!(matches!(
+            framing::decode::<HostMsg>(&frame.data).unwrap(),
+            framing::Decoded::Msg(HostMsg::Clipboard { ref text }) if text == "hello direct bulk"
+        ));
+
+        inbox.feed.stream(SessionLane::Bulk, relay_recv, Via::Relay);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), merge.next())
+                .await
+                .is_err(),
+            "the relay copy should be dropped as a duplicate"
+        );
     }
 }

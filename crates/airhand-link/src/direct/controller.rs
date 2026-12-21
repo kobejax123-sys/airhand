@@ -250,10 +250,12 @@ pub(crate) async fn run(s: Session) {
                 continue;
             }
         };
+        // 大块通道开不了不影响直连：大块消息只走中转
+        let bulk = open_lane(&conn, session_id, SessionLane::Bulk).await.ok();
         info!(session_id, peer = %conn.remote_address(), "direct connection established, media path not yet selected");
         let mut tasks = JoinSet::new();
         tasks.spawn(accept_direct(conn.clone(), session_id, feed.clone(), None));
-        tasks.spawn(paths.attach(conn.clone(), send));
+        tasks.spawn(paths.attach(conn.clone(), send, bulk));
         {
             let mut s = diagnostics.current.lock().unwrap();
             // 新被控端还会发测量进度。旧端没有诊断时也能准确显示“已建立，未选用”。

@@ -118,7 +118,7 @@ impl Default for Inbox {
 
 impl Feed {
     /// 通道不再接收时通知对方停发。
-    fn stream(&self, lane: SessionLane, recv: RecvStream, via: Via) {
+    pub(crate) fn stream(&self, lane: SessionLane, recv: RecvStream, via: Via) {
         let s = LaneStream { recv, via };
         if let Err(mpsc::error::SendError(s)) = self.lanes[lane.number() as usize].send(s) {
             stop(s.recv);

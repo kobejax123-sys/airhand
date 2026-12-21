@@ -423,7 +423,9 @@ async fn serve(s: &mut Session, round: u32, conn: Connection, first: RecvStream)
     ));
     match open_lane(&conn, s.session_id, SessionLane::Control).await {
         Ok(send) => {
-            tasks.spawn(s.paths.attach(conn.clone(), send));
+            // 大块通道开不了不影响直连：大块消息只走中转
+            let bulk = open_lane(&conn, s.session_id, SessionLane::Bulk).await.ok();
+            tasks.spawn(s.paths.attach(conn.clone(), send, bulk));
         }
         Err(e) => {
             warn!(

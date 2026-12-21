@@ -1,6 +1,6 @@
 //! 一个会话的两条路（两端共用，见 `airhand_proto` 的"直连"）：中转一直在，直连通了才有。
 //!
-//! * 控制通道的每一帧（[`Paths::mirror`]）、Ping / Pong / 画面确认（[`DatagramSender::send`]）两条路都发：
+//! * 控制、大块通道的每一帧（[`Paths::mirror`]）、Ping / Pong / 画面确认（[`DatagramSender::send`]）两条路都发：
 //!   中转上是完整的一份，直连上的那份先到就用它（接收端按计数合并、去重，见 `crate::merge`）；
 //! * 画面、声音只走一条路（[`Paths::media`]），被控端的直连任务按两条路的时延决定（[`Paths::set_media`]）；
 //!   往直连上写画面失败了，写任务告诉直连任务（[`Paths::report_broken`] / [`Paths::broken`]）；
@@ -14,6 +14,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use airhand_proto::SessionLane;
 use airhand_proto::minicbor::Encode;
 use bytes::Bytes;
 use quinn::{Connection, SendDatagramError, SendStream};
@@ -25,6 +26,8 @@ use crate::secure::Sealer;
 
 /// 直连上的控制通道最多排着这么多帧没写出去，再多就不写了（中转上还有一份）
 const MIRROR_QUEUE: usize = 64;
+/// 直连上的大块通道最多排着这么多帧（每帧最多 2 MiB）没写出去，再多就不写了（中转上还有一份）
+const BULK_MIRROR_QUEUE: usize = 4;
 
 /// 发一个数据报（见模块说明）：发送缓冲放得下就马上放进去；放不下就等空位，最多等 `wait`，等不到就算丢了（`Ok`）。
 /// 连接断了是错误
@@ -63,6 +66,8 @@ struct Direct {
     conn: Connection,
     /// 本端在直连上开的控制通道（的写任务）；写任务不在了就是 `None`，直连上不再发控制帧
     control: Option<mpsc::Sender<Bytes>>,
+    /// 本端在直连上开的大块通道（的写任务），同上；开不了时是 `None`，大块消息只走中转
+    bulk: Option<mpsc::Sender<Bytes>>,
     /// 接上这条直连时的本机单调微秒时钟
     attached_us: u64,
 }
@@ -111,26 +116,34 @@ impl Paths {
         self.0.media.subscribe()
     }
 
-    /// 直连通了：从现在起控制通道的每一帧也写进 `control`（本端在直连上开的控制通道），控制数据报也从 `conn` 发；
-    /// 画面、声音还在中转上（[`Paths::set_media`]）。返回往直连上写控制帧的任务（直连断了、[`Paths::detach`] 之后结束）
+    /// 直连通了：从现在起控制通道的每一帧也写进 `control`、大块通道的每一帧也写进 `bulk`（本端在直连上开的通道），
+    /// 控制数据报也从 `conn` 发；画面、声音还在中转上（[`Paths::set_media`]）。
+    /// 返回往直连上写这些帧的任务（直连断了、[`Paths::detach`] 之后结束）
     pub(crate) fn attach(
         &self,
         conn: Connection,
-        mut control: SendStream,
+        control: SendStream,
+        bulk: Option<SendStream>,
     ) -> impl Future<Output = ()> + Send + 'static {
-        let (tx, mut rx) = mpsc::channel::<Bytes>(MIRROR_QUEUE);
+        let (ctl_tx, ctl_rx) = mpsc::channel::<Bytes>(MIRROR_QUEUE);
+        let bulk = bulk.map(|s| (s, mpsc::channel::<Bytes>(BULK_MIRROR_QUEUE)));
+        let (bulk_tx, bulk) = match bulk {
+            Some((s, (tx, rx))) => (Some(tx), Some((s, rx))),
+            None => (None, None),
+        };
         self.replace_direct(Some(Direct {
             conn,
-            control: Some(tx),
+            control: Some(ctl_tx),
+            bulk: bulk_tx,
             attached_us: crate::clock::now_us(),
         }));
         async move {
-            while let Some(b) = rx.recv().await {
-                if control.write_chunk(b).await.is_err() {
-                    return;
+            let bulk = async move {
+                if let Some((s, rx)) = bulk {
+                    pump_mirror(s, rx).await;
                 }
-            }
-            let _ = control.finish();
+            };
+            tokio::join!(pump_mirror(control, ctl_rx), bulk);
         }
     }
 
@@ -159,15 +172,20 @@ impl Paths {
         selected.is_some()
     }
 
-    /// 控制通道的写任务每加密一帧就调用一次（`sealed`：带长度前缀的密文）：直连通着的话也从直连发一份。
+    /// 控制、大块通道的写任务每加密一帧就调用一次（`sealed`：带长度前缀的密文）：直连通着的话也从直连发一份。
     /// 直连上排不下就不发了（中转上还有一份）
-    pub(crate) fn mirror(&self, sealed: &Bytes) {
+    pub(crate) fn mirror(&self, lane: SessionLane, sealed: &Bytes) {
         let mut direct = self.0.direct.lock().unwrap();
         let Some(d) = &mut *direct else { return };
-        if let Some(c) = &d.control
+        let slot = match lane {
+            SessionLane::Control => &mut d.control,
+            SessionLane::Bulk => &mut d.bulk,
+            _ => return,
+        };
+        if let Some(c) = slot
             && let Err(mpsc::error::TrySendError::Closed(_)) = c.try_send(sealed.clone())
         {
-            d.control = None;
+            *slot = None;
         }
     }
 
@@ -189,6 +207,15 @@ impl Paths {
     pub(crate) fn broken(&self) -> watch::Receiver<u64> {
         self.0.broken.subscribe()
     }
+}
+
+async fn pump_mirror(mut stream: SendStream, mut rx: mpsc::Receiver<Bytes>) {
+    while let Some(b) = rx.recv().await {
+        if stream.write_chunk(b).await.is_err() {
+            return;
+        }
+    }
+    let _ = stream.finish();
 }
 
 /// 发控制数据报（`airhand_proto::datagram::CONTROL`）：加密之后从两条路或者指定的一条路发出去。丢了就丢了
@@ -258,7 +285,7 @@ mod tests {
         let paths = Paths::new(relay);
         let mut media = paths.media_changes();
         let (first, _peer1) = quic_pair().await;
-        let _mirror = paths.attach(first.clone(), first.open_uni().await.unwrap());
+        let _mirror = paths.attach(first.clone(), first.open_uni().await.unwrap(), None);
         assert!(paths.direct().is_some());
         assert!(paths.media().is_none());
         assert!(!media.has_changed().unwrap());
@@ -276,7 +303,7 @@ mod tests {
         assert!(media.borrow_and_update().is_none());
         assert!(!paths.set_media(Via::Direct));
         let (second, _peer2) = quic_pair().await;
-        let _mirror = paths.attach(second.clone(), second.open_uni().await.unwrap());
+        let _mirror = paths.attach(second.clone(), second.open_uni().await.unwrap(), None);
         assert!(paths.media().is_none());
         assert!(paths.set_media(Via::Direct));
         paths.report_broken(&first);
