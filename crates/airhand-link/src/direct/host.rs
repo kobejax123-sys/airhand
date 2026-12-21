@@ -44,7 +44,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const ROUND_TIMEOUT: [Duration; 2] = [Duration::from_millis(1500), Duration::from_millis(4500)];
 /// 直连断了之后过这么久再来一轮
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
-/// 打不通（例如对称 NAT）：尽快进入第 2、3 轮扫端口（见 [`super::spray_targets`]），20 秒后再试最后一轮，之后这个会话不再试
+/// 打不通（例如对称 NAT）：尽快进入第 2、3 轮扩大扫端口（见 [`super::spray_targets`]），20 秒后再试最后一轮，之后这个会话不再试
 const RETRY_AFTER_FAILURE: [Duration; 3] = [
     Duration::from_millis(150),
     Duration::from_millis(300),

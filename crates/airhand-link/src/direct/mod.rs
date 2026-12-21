@@ -104,7 +104,9 @@ pub(crate) async fn aux_punch(
     }
 }
 
-/// 第 2 轮起向对端公网 IPv4 扫描的端口数：第 2 轮 1024 个，第 3 轮起 1536 个
+/// 向对端公网 IPv4 扫描的端口数：第 1 轮只扫前后各 16 个（NAT 常把新端口分在原端口附近），
+/// 第 2 轮 1024 个，第 3 轮起 1536 个
+const SPRAY_PORTS_ROUND_1: usize = 32;
 const SPRAY_PORTS_ROUND_2: usize = 1024;
 const SPRAY_PORTS_ROUND_3: usize = 1536;
 
@@ -121,16 +123,13 @@ pub(crate) fn primary_public_v4(addrs: &[SocketAddr]) -> Option<SocketAddr> {
     })
 }
 
-/// 第 2 轮起的端口扫描目标：对端 NAT 给直连分的端口和中转看到的不同（对称 NAT）时，
+/// 端口扫描目标：对端 NAT 给直连分的端口和中转看到的不同（对称 NAT）时，
 /// 猜它附近的端口，对方的打洞包一旦打进来，就由 [`Punch`] 学到真实端口
 pub(crate) fn spray_targets(addrs: &[SocketAddr], round: u32) -> Vec<SocketAddr> {
-    if round < 2 {
-        return Vec::new();
-    }
-    let count = if round >= 3 {
-        SPRAY_PORTS_ROUND_3
-    } else {
-        SPRAY_PORTS_ROUND_2
+    let count = match round {
+        0 | 1 => SPRAY_PORTS_ROUND_1,
+        2 => SPRAY_PORTS_ROUND_2,
+        _ => SPRAY_PORTS_ROUND_3,
     };
     primary_public_v4(addrs)
         .map(|a| {
@@ -286,7 +285,9 @@ mod tests {
             "192.168.1.2:5000".parse().unwrap(),
             "183.253.42.80:29355".parse().unwrap(),
         ];
-        assert!(spray_targets(&addrs, 1).is_empty());
+        let r1: Vec<u16> = spray_targets(&addrs, 1).iter().map(|a| a.port()).collect();
+        assert_eq!(r1.len(), SPRAY_PORTS_ROUND_1);
+        assert!(r1.iter().all(|p| p.abs_diff(29355) <= 16));
         assert_eq!(spray_targets(&addrs, 2).len(), SPRAY_PORTS_ROUND_2);
         assert_eq!(spray_targets(&addrs, 3).len(), SPRAY_PORTS_ROUND_3);
     }
