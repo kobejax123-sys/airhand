@@ -46,6 +46,7 @@ export function ConfirmDialog() {
   }, [c]);
 
   const n = c && "sessions" in c ? c.sessions : c && "n" in c ? c.n : 0;
+  const windows = c?.kind === "close" ? c.terminalWindows : 0;
   const Icon = c ? ICONS[c.kind] : IconPower;
   return (
     <dialog
@@ -70,7 +71,7 @@ export function ConfirmDialog() {
             {t(`confirm.${c.kind}.title`)}
           </h1>
           <p id="confirm-body" className="dialog-body">
-            {t(`confirm.${c.kind}.body`, { n })}
+            {t(`confirm.${c.kind}.body`, { n, windows })}
           </p>
           <div className="dialog-actions">
             <button className="ghost-btn" autoFocus onClick={() => store.setConfirm(null)}>

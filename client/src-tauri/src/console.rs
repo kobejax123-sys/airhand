@@ -149,12 +149,19 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
     // 输入事件、画面确认都是小消息，不能被 Nagle 算法攒着（本机回环也一样）
     let _ = tcp.set_nodelay(true);
     let mut relay = None;
+    #[cfg(windows)]
+    let mut terminal_window = false;
     #[cfg(any(windows, target_os = "linux"))]
     let mut screen = None;
     // 拒绝时的回应是 tungstenite 定的类型
     #[allow(clippy::result_large_err)]
     let check = |req: &Request, res: Response| {
         if gate.allows(req) {
+            #[cfg(windows)]
+            if req.uri().query() == Some("terminalWindow=1") {
+                terminal_window = true;
+                return Ok(res);
+            }
             #[cfg(any(windows, target_os = "linux"))]
             if let Some(size) = screen_size(req) {
                 screen = Some(size);
@@ -183,6 +190,18 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         return;
     };
     let mut status = state.hub.subscribe();
+    #[cfg(windows)]
+    if terminal_window {
+        tokio::select! {
+            r = crate::native_terminal::serve(ws) => {
+                if let Err(e) = r {
+                    warn!("PowerShell terminal window closed: {e:#}");
+                }
+            }
+            _ = status.wait_for(|s| !s.console) => {}
+        }
+        return;
+    }
     // 原始像素只走这个经过同样 Origin + 令牌校验的独立本机连接，不进入中转或控制队列。
     #[cfg(any(windows, target_os = "linux"))]
     if let Some((w, h)) = screen {

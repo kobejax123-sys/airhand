@@ -26,6 +26,8 @@ import {
 import { ConnectionAttempt } from "./connection-attempt";
 import { chunks, cut } from "./term-text";
 import { t } from "./i18n";
+import { problemText } from "./messages";
+import { NativeTerminal } from "./native-terminal";
 import { OS } from "./platform";
 import type { SessionState } from "./session";
 import { store } from "./store";
@@ -53,6 +55,8 @@ const MAX_PASTE = 512 * 1024;
 const INPUT_CHUNK = 64 * 1024;
 /** 开终端之后这么久没有回答：对方的 Airhand 多半太旧，不认识终端的消息 */
 const OPEN_TIMEOUT_MS = 15_000;
+/** 旧版被控端也处理结束请求，但不会回送退出事件。 */
+const NATIVE_CLOSE_TIMEOUT_MS = 2_000;
 /** 字号：可以调，记在这台电脑上 */
 const FONT_KEY = "airhand.termFontSize";
 export const FONT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20, 22, 24] as const;
@@ -176,7 +180,10 @@ export class TerminalSession {
 
   /** xterm 和它所在的元素：一直是同一个，切换标签时整个挪走、挪回来 */
   readonly element: HTMLDivElement;
-  private readonly term: Terminal;
+  private readonly term: Terminal | null;
+  private readonly native: NativeTerminal | null;
+  private nativeClosing: Promise<void> | null = null;
+  private resolveNativeClose: (() => void) | null = null;
   private readonly fit = new FitAddon();
   private opened = false;
   private host: HTMLElement | null = null;
@@ -196,7 +203,7 @@ export class TerminalSession {
   private ackTimer: number | undefined;
   private openTimer: number | undefined;
 
-  constructor(target: SessionTarget, code: string, saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey">, pairing?: string | null) {
+  constructor(target: SessionTarget, code: string, saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey">, pairing?: string | null, standalone = false) {
     this.server = target.server;
     this.link = target.link;
     this.code = code;
@@ -210,7 +217,14 @@ export class TerminalSession {
     this.pairing = pairing ?? null;
     this.element = document.createElement("div");
     this.element.className = "term-host";
-    this.term = createTerminal(this.fontSize);
+    this.native = standalone ? new NativeTerminal({
+      input: (data) => this.input(data),
+      resize: () => this.scheduleResize(),
+      written: (offset) => this.outputProcessed(this.termId, offset),
+      close: () => this.nativeClosing ??= this.endNativeTerminal(),
+    }) : null;
+    this.term = standalone ? null : createTerminal(this.fontSize);
+    if (!this.term) return;
     this.term.loadAddon(this.fit);
     this.term.onData((data) => this.input(data));
     this.term.onResize(() => this.scheduleResize());
@@ -218,7 +232,7 @@ export class TerminalSession {
     // 右键：选中了就复制，没选中就粘贴（和 Windows Terminal 一样）
     this.element.addEventListener("contextmenu", (e) => {
       e.preventDefault();
-      if (this.term.hasSelection()) void this.copySelection();
+      if (this.term?.hasSelection()) void this.copySelection();
       else void this.pasteClipboard();
     });
   }
@@ -246,6 +260,7 @@ export class TerminalSession {
     const onEvent = (ev: SessionEvent) => {
       if (!this.attempt.accepts(gen)) return;
       if (ev.type === "terminalAvailable") {
+        if (this.native) return;
         available = ev.terminals;
         if (waiting) {
           waiting = false;
@@ -280,6 +295,7 @@ export class TerminalSession {
     }
     if (!this.attempt.accepts(gen) || this.disposed) {
       this.command({ cmd: "disconnect", sid: info.sid });
+      if (this.native && this.closedReason) throw this.closedReason;
       return;
     }
     this.resume = info.resume;
@@ -293,7 +309,16 @@ export class TerminalSession {
     this.retries = 0;
     this.closedReason = null;
     this.state = "live";
-    if (this.token !== null) {
+    if (this.native) {
+      try {
+        await this.native.open();
+      } catch (e) {
+        throw this.closedReason ?? e;
+      }
+      if (this.closedReason) throw this.closedReason;
+      if (this.disposed || !this.attempt.accepts(gen)) return;
+      this.openTerminal();
+    } else if (this.token !== null) {
       this.openTerminal();
     } else if (this.termState !== "exited" && this.termState !== "failed") {
       this.termState = "opening";
@@ -330,7 +355,7 @@ export class TerminalSession {
       await this.connect();
     } catch (e) {
       const p = toProblem(e);
-      if (this.disposed || (p.kind !== "hostOffline" && !NO_SERVER.has(p.kind))) throw e;
+      if (this.native || this.disposed || (p.kind !== "hostOffline" && !NO_SERVER.has(p.kind))) throw e;
       this.scheduleRetry(p);
     }
   }
@@ -409,7 +434,8 @@ export class TerminalSession {
     this.retryNow();
   }
 
-  dispose() {
+  dispose(windowMessage?: string) {
+    if (this.disposed) return;
     this.disposed = true;
     this.attempt.invalidate();
     clearTimeout(this.retryTimer);
@@ -420,7 +446,10 @@ export class TerminalSession {
     this.sid = null;
     this.state = "closed";
     this.detach();
-    this.term.dispose();
+    this.term?.dispose();
+    this.resolveNativeClose?.();
+    if (windowMessage && !this.nativeClosing) this.native?.finish(windowMessage);
+    else this.native?.close();
     this.emit();
   }
 
@@ -444,11 +473,35 @@ export class TerminalSession {
     this.emit();
   }
 
-  /** 只有用户明确确认结束时才调用。关窗口和关标签只走 dispose。 */
+  /** 标签页只有用户明确确认结束时才调用。 */
   terminate() {
     if (this.sid !== null && this.termState === "open") {
       this.command({ cmd: "terminalClose", sid: this.sid, term: this.termId });
     }
+  }
+
+  /** 独立窗口关闭时先发结束请求，等被控端回应或超时后再断开。 */
+  private async endNativeTerminal() {
+    if (this.disposed) {
+      this.native?.close();
+      return;
+    }
+    const sid = this.sid;
+    if (sid !== null && this.termId !== 0) {
+      let timer: number | undefined;
+      const exited = new Promise<void>((resolve) => {
+        this.resolveNativeClose = resolve;
+        timer = window.setTimeout(resolve, NATIVE_CLOSE_TIMEOUT_MS);
+      });
+      try {
+        const request = this.link.command({ cmd: "terminalClose", sid, term: this.termId });
+        await Promise.race([exited, request.then(() => exited, () => {})]);
+      } finally {
+        clearTimeout(timer);
+        this.resolveNativeClose = null;
+      }
+    }
+    this.dispose();
   }
 
   /** 会话连上了：开终端，断线前开着的就接回来 */
@@ -466,6 +519,7 @@ export class TerminalSession {
       if (this.termId !== term || this.termState !== "opening" || this.sid === null) return;
       this.termState = "failed";
       this.termError = { error: "unavailable", detail: "no answer (the remote Airhand may be too old for terminals)" };
+      if (this.native) return this.dispose(termErrorText(this.termError));
       this.emit();
     }, OPEN_TIMEOUT_MS);
   }
@@ -475,13 +529,13 @@ export class TerminalSession {
     this.termState = "opening";
     this.exitCode = null;
     this.termError = null;
-    this.term.reset();
+    this.term?.reset();
     this.choose();
     this.focus();
   }
 
   private size() {
-    return { cols: Math.max(1, this.term.cols), rows: Math.max(1, this.term.rows) };
+    return this.native?.size ?? { cols: Math.max(1, this.term?.cols ?? 80), rows: Math.max(1, this.term?.rows ?? 24) };
   }
 
   private onEvent(ev: SessionEvent) {
@@ -491,7 +545,7 @@ export class TerminalSession {
         this.hostOs = ev.os;
         this.hostPlatform = ev.platform;
         // 对方是 Windows：输出来自 ConPTY（换行、改大小时的重排由它做）
-        this.term.options.windowsPty = ev.platform === "windows" ? { backend: "conpty", buildNumber: 22000 } : {};
+        if (this.term) this.term.options.windowsPty = ev.platform === "windows" ? { backend: "conpty", buildNumber: 22000 } : {};
         break;
       case "stats":
         this.rttMs = ev.rttMs;
@@ -501,10 +555,10 @@ export class TerminalSession {
         const resumedFrom = this.received;
         if (ev.resumed && ev.offset > resumedFrom) {
           // 断开太久，中间有一段输出对方没留住
-          this.term.write(`\r\n\x1b[2m${t("terminal.gap")}\x1b[0m\r\n`);
+          this.term?.write(`\r\n\x1b[2m${t("terminal.gap")}\x1b[0m\r\n`);
         } else if (!ev.resumed && this.token !== null) {
           // 原来的终端已经不在了，这是新开的
-          this.term.write(`\r\n\x1b[2m${t("terminal.newShell")}\x1b[0m\r\n`);
+          this.term?.write(`\r\n\x1b[2m${t("terminal.newShell")}\x1b[0m\r\n`);
         }
         clearTimeout(this.openTimer);
         this.token = ev.token;
@@ -520,11 +574,8 @@ export class TerminalSession {
         if (ev.term !== this.termId) return;
         this.received += ev.bytes;
         const end = this.received;
-        this.term.write(ev.data, () => {
-          if (this.disposed || this.termId !== ev.term) return;
-          this.processed = Math.max(this.processed, end);
-          this.scheduleAck();
-        });
+        if (this.native) this.native.write(ev.data, end);
+        else this.term?.write(ev.data, () => this.outputProcessed(ev.term, end));
         return;
       }
       case "terminalExited":
@@ -532,6 +583,7 @@ export class TerminalSession {
         this.termState = "exited";
         this.exitCode = ev.code;
         this.token = null;
+        if (this.native) return this.dispose(t("terminal.exited", ev.code === null ? {} : { code: ev.code }));
         break;
       case "terminalFailed":
         if (ev.term !== this.termId) return;
@@ -540,9 +592,14 @@ export class TerminalSession {
         if (ev.error === "expired") this.token = null;
         this.termState = "failed";
         this.termError = { error: ev.error, detail: ev.detail };
+        if (this.native) return this.dispose(termErrorText(this.termError));
         break;
       case "closed":
         if (this.disposed) return;
+        if (this.native) {
+          this.closedReason = ev.reason;
+          return this.dispose(problemText(ev.reason));
+        }
         this.attempt.invalidate();
         clearTimeout(this.retryTimer);
         if (ev.retry) {
@@ -563,6 +620,12 @@ export class TerminalSession {
         return;
     }
     this.emit();
+  }
+
+  private outputProcessed(term: number, offset: number) {
+    if (this.disposed || this.termId !== term) return;
+    this.processed = Math.max(this.processed, offset);
+    this.scheduleAck();
   }
 
   /** xterm 处理完了一段输出：攒一会儿再确认（攒够了马上确认） */
@@ -606,7 +669,7 @@ export class TerminalSession {
 
   /** 复制粘贴的快捷键（见文件开头）。返回 false：xterm 不处理这个键 */
   private onKey(e: KeyboardEvent): boolean {
-    if (e.type !== "keydown") return true;
+    if (!this.term || e.type !== "keydown") return true;
     const mod = OS === "mac" ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
     if (!mod || e.altKey) return true;
     if (e.code === "KeyC" && (e.shiftKey || this.term.hasSelection())) {
@@ -620,10 +683,10 @@ export class TerminalSession {
   }
 
   private async copySelection() {
-    const text = this.term.getSelection();
+    const text = this.term?.getSelection();
     if (!text) return;
     await copyText(text);
-    this.term.clearSelection();
+    this.term?.clearSelection();
     this.focus();
   }
 
@@ -639,13 +702,14 @@ export class TerminalSession {
 
   /** 粘贴一段文字（太长的截掉） */
   paste(text: string) {
-    this.term.paste(text.slice(0, cut(text, MAX_PASTE)));
+    this.term?.paste(text.slice(0, cut(text, MAX_PASTE)));
   }
 
   // ───────────────────────── 显示 ─────────────────────────
 
   /** 显示在 `host` 里（同一时刻只在一个地方） */
   attach(host: HTMLElement) {
+    if (!this.term) return;
     this.detach();
     this.host = host;
     host.appendChild(this.element);
@@ -676,14 +740,14 @@ export class TerminalSession {
   }
 
   focus() {
-    this.term.focus();
+    this.term?.focus();
   }
 
   /** 字号：所有终端共用，记在这台电脑上 */
   setFontSize(size: number) {
     if (!(FONT_SIZES as readonly number[]).includes(size) || size === this.fontSize) return;
     this.fontSize = size;
-    this.term.options.fontSize = size;
+    if (this.term) this.term.options.fontSize = size;
     try {
       globalThis.localStorage?.setItem(FONT_KEY, String(size));
     } catch {

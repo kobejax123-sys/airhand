@@ -611,6 +611,8 @@ impl SessionTerms {
                     );
                     if t.kill(Some(self.attach(id))) {
                         self.host.remove(&t);
+                        // 通知控制端被控端已接手结束操作，控制端随后就可以断开。
+                        self.send(TermEvent::Exited { id, code: None });
                     }
                 }
             }

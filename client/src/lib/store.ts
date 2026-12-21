@@ -59,7 +59,7 @@ const sessionMode = (s: Session): Draft["mode"] =>
  */
 export type Confirm =
   | null
-  | { kind: "close"; sessions: number }
+  | { kind: "close"; sessions: number; terminalWindows: number }
   | { kind: "newCode" }
   | { kind: "forgetPaired"; n: number }
   | { kind: "endTerminal"; n: number; session?: TerminalSession }
@@ -116,6 +116,8 @@ interface State {
   /** 只在新建会话时读取，断线重连沿用会话内的选择。 */
   playRemoteSound: boolean;
   soundSaveFailed: boolean;
+  nativeTerminal: boolean;
+  nativeTerminalSaveFailed: boolean;
   /** 画面增强（所有会话通用，见 enhance.ts） */
   enhance: EnhanceLevel;
   /**
@@ -180,6 +182,7 @@ export function loadLocalCursor(): boolean {
 const injected = globalThis as {
   __AIRHAND_SOFTWARE_CURSOR__?: boolean;
   __AIRHAND_PLAY_REMOTE_SOUND__?: boolean;
+  __AIRHAND_NATIVE_TERMINAL__?: boolean;
   __AIRHAND_METAL_CODECS__?: unknown;
 };
 function loadToggle(key: string, saved: boolean | undefined, fallback: boolean): boolean {
@@ -249,6 +252,8 @@ let state: State = {
   route: loadRoute(),
   playRemoteSound: loadToggle(PLAY_REMOTE_SOUND_KEY, injected.__AIRHAND_PLAY_REMOTE_SOUND__, true),
   soundSaveFailed: false,
+  nativeTerminal: api.kind === "desktop" && injected.__AIRHAND_NATIVE_TERMINAL__ === true,
+  nativeTerminalSaveFailed: false,
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   softwareCursor: loadToggle(SOFTWARE_CURSOR_KEY, injected.__AIRHAND_SOFTWARE_CURSOR__, false),
@@ -407,6 +412,12 @@ export const store = {
       ? await api.savePlayRemoteSound(playRemoteSound).then(() => false, () => true)
       : !saveLocal(PLAY_REMOTE_SOUND_KEY, playRemoteSound ? "1" : "0");
     if (state.playRemoteSound === playRemoteSound && state.soundSaveFailed !== soundSaveFailed) set({ soundSaveFailed });
+  },
+  setNativeTerminal: async (nativeTerminal: boolean) => {
+    if (!api.saveNativeTerminal || nativeTerminal === state.nativeTerminal) return;
+    set({ nativeTerminal, nativeTerminalSaveFailed: false });
+    const nativeTerminalSaveFailed = await api.saveNativeTerminal(nativeTerminal).then(() => false, () => true);
+    if (state.nativeTerminal === nativeTerminal) set({ nativeTerminalSaveFailed });
   },
   setToolbarEdge: (toolbarEdge: ToolbarEdge) => {
     if (toolbarEdge === state.toolbarEdge) return;

@@ -4,6 +4,7 @@ import { extensionResolution, followsScreen, type ExtensionChoice } from "./conn
 import * as devices from "./devices";
 import { pageFullscreen } from "./keyboard-lock";
 import { localScreen } from "./local-screen";
+import { closeNativeTerminalWindows, nativeTerminalWindowCount } from "./native-terminal";
 import { OS } from "./platform";
 import { RemoteSession, type DesktopMode } from "./session";
 import { emptyDraft, isDesktop, selectedRelay, store, type Session } from "./store";
@@ -111,10 +112,11 @@ export async function openTerminal(code: string, opts: OpenOptions = {}): Promis
   const attempt: Pending = {};
   pending = attempt;
   let s: TerminalSession;
+  const standalone = st.nativeTerminal;
   try {
     const { TerminalSession } = await import("./terminal");
     if (pending !== attempt) return;
-    s = new TerminalSession(target, code, saved, opts.pairing);
+    s = new TerminalSession(target, code, saved, opts.pairing, standalone);
     attempt.session = s;
     await s.open();
   } catch (e) {
@@ -123,9 +125,10 @@ export async function openTerminal(code: string, opts: OpenOptions = {}): Promis
   }
   if (pending !== attempt) return;
   pending = null;
-  store.add(s);
+  if (standalone) store.patchDraft({ code: "", pairing: "", busy: false, error: null });
+  else store.add(s);
   if (s.sid !== null) rememberTerminal(s);
-  s.onConnected = rememberTerminal;
+  if (!standalone) s.onConnected = rememberTerminal;
 }
 
 function failConnect(e: unknown) {
@@ -261,17 +264,17 @@ export const forgetDevice = (id: devices.DeviceId) => setDevices(devices.forgetD
 export const restoreDevice = (d: SavedDevice) => setDevices(devices.restoreDevice(store.get().devices, d));
 
 /** 临时 WebView 关闭后，尚未发给托盘的选择和正在转换的图片都会丢失。 */
-const appearanceSaves = new Set<Promise<void>>();
-export function trackAppearanceSave(task: Promise<void>) {
-  appearanceSaves.add(task);
-  const done = () => appearanceSaves.delete(task);
+const preferenceSaves = new Set<Promise<void>>();
+export function trackPreferenceSave(task: Promise<void>) {
+  preferenceSaves.add(task);
+  const done = () => preferenceSaves.delete(task);
   void task.then(done, done);
 }
 
-/** 关闭前等待设备列表和外观写入。大图转换多留一点时间，但存储异常不能一直拦住关窗。 */
+/** 关闭前等待设备列表和偏好写入。大图转换多留一点时间，但存储异常不能一直拦住关窗。 */
 const preferencesSaved = () => Promise.race([
-  Promise.allSettled([saving, ...appearanceSaves]),
-  new Promise((r) => setTimeout(r, appearanceSaves.size ? 5000 : 1500)),
+  Promise.allSettled([saving, ...preferenceSaves]),
+  new Promise((r) => setTimeout(r, preferenceSaves.size ? 5000 : 1500)),
 ]);
 
 /** 键盘回到当前会话的远程画面（关掉主菜单之后等） */
@@ -296,12 +299,13 @@ const activeSessions = () => store.get().sessions.filter((s) => s.state !== "clo
  * 关闭窗口 = 断开所有会话（本机的被控端不受影响，一直在托盘里运行），有会话时先问一下。返回 true 表示直接关
  */
 export function allowClose(): boolean {
-  const n = activeSessions();
-  if (n > 0) {
-    store.setConfirm({ kind: "close", sessions: n });
+  const sessions = activeSessions();
+  const terminalWindows = nativeTerminalWindowCount();
+  if (sessions > 0 || terminalWindows > 0) {
+    store.setConfirm({ kind: "close", sessions, terminalWindows });
     return false;
   }
-  if (unsaved > 0 || appearanceSaves.size > 0) {
+  if (unsaved > 0 || preferenceSaves.size > 0) {
     void preferencesSaved().then(() => api.frame?.destroy());
     return false;
   }
@@ -311,14 +315,14 @@ export function allowClose(): boolean {
 /** 用户确认之后关闭窗口 */
 export async function closeWindow() {
   store.setConfirm(null);
-  await preferencesSaved();
+  await Promise.all([preferencesSaved(), closeNativeTerminalWindows()]);
   await api.frame?.destroy();
 }
 
 /** 用户确认之后退出 Airhand（被控端也停下） */
 export async function quitApp() {
   store.setConfirm(null);
-  await preferencesSaved();
+  await Promise.all([preferencesSaved(), closeNativeTerminalWindows()]);
   hostAction({ cmd: "quit" });
 }
 

@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { trackAppearanceSave } from "../lib/actions";
+import { trackPreferenceSave } from "../lib/actions";
 import { api } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { localImage } from "../lib/local-image";
@@ -39,7 +39,7 @@ function useWallpaper() {
       setBusy(false);
     }
   };
-  const choose = (choice: WallpaperPreset | File) => trackAppearanceSave(save(choice));
+  const choose = (choice: WallpaperPreset | File) => trackPreferenceSave(save(choice));
   const invalidPhoto = () => {
     setScene("smoke");
     setError("wallpaper.invalid");

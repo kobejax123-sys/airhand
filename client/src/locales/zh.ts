@@ -288,7 +288,8 @@ export default {
 
   // 要用户确认的操作
   "confirm.close.title": "关闭窗口？",
-  "confirm.close.body": "将断开 {n} 个远程连接。Airhand 会继续在托盘里运行，本机照样可以被远程控制。",
+  "confirm.close.body": (p) =>
+    `${p.n ? `将断开 ${p.n} 个标签页里的远程连接。` : ""}${p.windows ? `将关闭 ${p.windows} 个独立 PowerShell 窗口，并结束对应的远端终端和任务。` : ""}Airhand 会继续在托盘里运行，本机照样可以被远程控制。`,
   "confirm.close.ok": "断开并关闭",
   "confirm.newCode.title": "更换控制码？",
   "confirm.newCode.body": "旧控制码立即失效，正在控制本机的连接会断开，已配对的设备都要重新输入配对码。",
@@ -363,6 +364,7 @@ export default {
   "connect.customQuality": "自定义画质",
   "connect.terminal": "远程终端",
   "connect.terminalTip": "仅命令行，不传输桌面画面。关标签后程序继续运行，再次打开可接回。",
+  "connect.terminalWindowTip": "在独立 PowerShell 窗口中新建远程终端。关窗口会结束远端终端及其任务。",
 
   // 我的设备
   "devices.title": "我的设备",
@@ -625,6 +627,11 @@ export default {
 
   // 远程终端（不传画面，见 lib/terminal.ts）
   "terminal.label": "终端",
+  "terminal.windowSetting": "用独立 PowerShell 窗口打开远程终端",
+  "terminal.windowSettingHint": "优先使用 PowerShell 7。开启后每次打开新的远程终端会话，关闭则使用 Airhand 标签页。",
+  "terminal.windowSettingSaveFailed": "无法保存远程终端打开方式，重开后会恢复上次保存的选择。",
+  "terminal.windowFailed": "无法打开本机 PowerShell 窗口",
+  "terminal.windowCloseHint": "按任意键关闭窗口。",
   "terminal.local": "本机终端（只读）",
   "terminal.viewLocal": "查看本机终端（{n}）",
   "terminal.attached": "已连接",

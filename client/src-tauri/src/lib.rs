@@ -25,6 +25,10 @@ mod clipboard;
 mod clipfiles;
 mod config;
 mod console;
+#[cfg(windows)]
+mod native_terminal;
+#[cfg(windows)]
+mod powershell;
 mod devices;
 #[cfg(test)]
 mod e2e;
@@ -312,6 +316,7 @@ fn show_console_window(app: &AppHandle) {
         let handle = app.clone();
         let size = window_size::initial(&app);
         let min = window_size::MIN.cast::<f64>();
+        let native_terminal = native_terminal_preference(&app);
         let builder =
             WebviewWindowBuilder::new(&app, CONSOLE, WebviewUrl::App("index.html".into()))
                 // 控制台用临时数据目录，WebView 记不住授权。用户在连接里主动打开转发后，
@@ -345,7 +350,8 @@ fn show_console_window(app: &AppHandle) {
             .initialization_script(format!(
                 "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; \
                  window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor}; \
-                 window.__AIRHAND_PLAY_REMOTE_SOUND__ = {play_remote_sound};",
+                 window.__AIRHAND_PLAY_REMOTE_SOUND__ = {play_remote_sound}; \
+                 window.__AIRHAND_NATIVE_TERMINAL__ = {native_terminal};",
                 i18n::current().code(),
                 theme.code()
             ))
@@ -1034,6 +1040,36 @@ async fn set_play_remote_sound(state: tauri::State<'_, AppState>, on: bool) -> R
         .map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
+const NATIVE_TERMINAL_PREF: &str = "native-terminal.json";
+static NATIVE_TERMINAL_PREF_LOCK: Mutex<()> = Mutex::new(());
+
+fn native_terminal_preference(app: &AppHandle) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    let _guard = NATIVE_TERMINAL_PREF_LOCK.lock().unwrap();
+    user_file(app, NATIVE_TERMINAL_PREF)
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .is_some_and(|value| value == b"true")
+}
+
+/// 独立终端是当前登录用户的控制端偏好，和被控端服务的配置无关。
+#[tauri::command]
+async fn set_native_terminal(window: tauri::WebviewWindow, on: bool) -> Result<(), Problem> {
+    if !cfg!(windows) || window.label() != CONSOLE {
+        return Err(Problem::NoSession);
+    }
+    let path = user_file(window.app_handle(), NATIVE_TERMINAL_PREF)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = NATIVE_TERMINAL_PREF_LOCK.lock().unwrap();
+        config::write_atomic(&path, if on { b"true" } else { b"false" })
+    })
+    .await
+    .map_err(Problem::failed)?
+    .map_err(Problem::failed)
+}
+
 /// 只在打开设置 → 本机时列举显卡，不在主线程或每次刷新被控端状态时做。
 #[tauri::command]
 async fn virtual_display_gpus() -> Result<Vec<String>, Problem> {
@@ -1350,6 +1386,7 @@ pub fn run() {
             wallpaper::wallpaper_save,
             set_software_cursor,
             set_play_remote_sound,
+            set_native_terminal,
             host_state,
             read_terminal,
             virtual_display_gpus,

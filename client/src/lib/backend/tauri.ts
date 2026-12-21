@@ -156,6 +156,10 @@ class DesktopConsole extends ConsoleLink implements Backend {
     return this.savePreference("set_play_remote_sound", { on });
   }
 
+  saveNativeTerminal(on: boolean) {
+    return this.savePreference("set_native_terminal", { on });
+  }
+
   onLangChanged(cb: (lang: Lang) => void) {
     return unlistenLater(listen<Lang>("lang-changed", (e) => cb(e.payload)));
   }

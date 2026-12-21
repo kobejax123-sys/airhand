@@ -126,6 +126,7 @@ function ResolutionFields() {
 }
 
 export function ConnectCard() {
+  const nativeTerminal = useStore((s) => s.nativeTerminal);
   const t = useT();
   const { code, preset, mode, pairing, busy, error, resolution } = useStore((s) => s.draft);
   const terminal = mode === "terminal";
@@ -324,7 +325,7 @@ export function ConnectCard() {
             onChange={(position) => store.patchDraft({ resolution: { ...resolution, position } })} />
         </>}
         {terminal ? (
-          <div className="terminal-explainer"><IconInfo size={20} /><p>{t("connect.terminalTip")}</p></div>
+          <div className="terminal-explainer"><IconInfo size={20} /><p>{t(nativeTerminal ? "connect.terminalWindowTip" : "connect.terminalTip")}</p></div>
         ) : (
           <div className="field quality-field">
             <div className="field-label">

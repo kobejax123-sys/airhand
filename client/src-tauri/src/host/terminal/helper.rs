@@ -101,7 +101,12 @@ impl PtyControl for HelperControl {
         let _ = std::thread::Builder::new()
             .name("terminal-kill".into())
             .spawn(move || {
-                let _ = send(&input, CLOSE, &[]);
+                // 写输入管道可能阻塞，超时不能等发送结束才开始计时。
+                let _ = std::thread::Builder::new()
+                    .name("terminal-close".into())
+                    .spawn(move || {
+                        let _ = send(&input, CLOSE, &[]);
+                    });
                 let waited =
                     unsafe { WaitForSingleObject(process.0, KILL_WAIT.as_millis() as u32) };
                 if waited != WAIT_OBJECT_0 {

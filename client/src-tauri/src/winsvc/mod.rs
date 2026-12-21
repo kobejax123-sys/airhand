@@ -166,6 +166,10 @@ pub fn cli() -> Option<i32> {
             init_debug_logging();
             return Some(crate::host::terminal::helper::helper_main(&args[1..]));
         }
+        "--terminal-window" => {
+            init_debug_logging();
+            return Some(crate::native_terminal::helper_main());
+        }
         "--capture-window" => {
             init_debug_logging();
             crate::enable_dpi_awareness();

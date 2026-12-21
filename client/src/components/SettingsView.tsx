@@ -8,7 +8,7 @@
 // * 关于：版本、GitHub 仓库、配置文件、快捷键、卸载（macOS）、退出 Airhand。
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, toProblem, type HostState, type PrivacyChange, type Problem, type Relay, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
-import { hostAction, trackAppearanceSave } from "../lib/actions";
+import { hostAction, trackPreferenceSave } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang, type MsgKey } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
 import { localImage } from "../lib/local-image";
@@ -278,7 +278,7 @@ function ThemePicker() {
   const [failed, setFailed] = useState<ThemePref | null>(null);
   const choose = (p: ThemePref, origin: HTMLElement) => {
     // 保存不依赖下一帧的过渡动画：用户切换后可能马上关窗。
-    trackAppearanceSave(api.setTheme(p).then(() => setFailed(null), () => setFailed(p)));
+    trackPreferenceSave(api.setTheme(p).then(() => setFailed(null), () => setFailed(p)));
     const apply = () => setThemePref(p);
     if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return apply();
     const box = origin.getBoundingClientRect();
@@ -356,6 +356,8 @@ export function AccessToggle({ viewOnly }: { viewOnly: boolean }) {
 
 function HostPage({ host }: { host: HostState }) {
   const t = useT();
+  const nativeTerminal = useStore((s) => s.nativeTerminal);
+  const terminalSaveFailed = useStore((s) => s.nativeTerminalSaveFailed);
   const awdl = host.pauseAwdl;
   const autostart = host.autostart;
   const waylandHint = useId();
@@ -396,6 +398,17 @@ function HostPage({ host }: { host: HostState }) {
             checked={autostart.on}
             disabled={!autostart.enabled}
             onChange={(on) => hostAction({ cmd: "setAutostart", on })}
+          />
+        </Group>
+      )}
+
+      {OS === "win" && (
+        <Group>
+          <ToggleRow
+            title={t("terminal.windowSetting")}
+            desc={terminalSaveFailed ? <span role="alert">{t("terminal.windowSettingSaveFailed")}</span> : t("terminal.windowSettingHint")}
+            checked={nativeTerminal}
+            onChange={(on) => trackPreferenceSave(store.setNativeTerminal(on))}
           />
         </Group>
       )}

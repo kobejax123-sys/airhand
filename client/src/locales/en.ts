@@ -281,7 +281,7 @@ const en: Record<MsgKey, Msg> = {
 
   "confirm.close.title": "Close the window?",
   "confirm.close.body": (p) =>
-    `${p.n} remote ${plural(p.n, "connection", "connections")} will be disconnected. Airhand keeps running in the tray, so this computer can still be controlled.`,
+    `${p.n ? `${p.n} remote ${plural(p.n, "connection", "connections")} in tabs will be disconnected. ` : ""}${p.windows ? `${p.windows} separate PowerShell ${plural(p.windows, "window", "windows")} will close and their remote terminals and programs will end. ` : ""}Airhand keeps running in the tray, so this computer can still be controlled.`,
   "confirm.close.ok": "Disconnect and close",
   "confirm.newCode.title": "Change the control code?",
   "confirm.newCode.body": "The old code stops working right away, connections controlling this computer end, and paired devices need the pairing code again.",
@@ -356,6 +356,7 @@ const en: Record<MsgKey, Msg> = {
   "connect.customQuality": "Custom quality",
   "connect.terminal": "Terminal",
   "connect.terminalTip": "Command line only, no screen. Closing the tab keeps programs running. Open it again to resume.",
+  "connect.terminalWindowTip": "Starts a new remote terminal in a separate PowerShell window. Closing the window ends the remote terminal and its programs.",
 
   "devices.title": "My devices",
   "devices.actions": "More actions for {name}",
@@ -628,6 +629,11 @@ const en: Record<MsgKey, Msg> = {
 
   // Remote terminal (no screen, see lib/terminal.ts)
   "terminal.label": "Terminal",
+  "terminal.windowSetting": "Open remote terminals in a separate PowerShell window",
+  "terminal.windowSettingHint": "Prefers PowerShell 7 and starts a fresh remote terminal each time. Turn this off to use Airhand tabs.",
+  "terminal.windowSettingSaveFailed": "Couldn't save how remote terminals open. The last saved choice will return when you reopen Airhand.",
+  "terminal.windowFailed": "Couldn't open the local PowerShell window",
+  "terminal.windowCloseHint": "Press any key to close the window.",
   "terminal.local": "Local terminals (read only)",
   "terminal.viewLocal": "View local terminals ({n})",
   "terminal.attached": "Connected",
