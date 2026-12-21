@@ -286,13 +286,16 @@ const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_READS: usize = 3;
 /// 连续读失败这么多次（约 3 秒）才记警告：别的程序偶尔正开着剪贴板，下一次就好了
 const FAILURES_TO_WARN: u32 = 10;
+/// 读失败后隔这么久才重读：别的程序正开着剪贴板时不跟它抢（检查间隔 [`POLL`] 比这短）
+const RETRY_AFTER: Duration = Duration::from_millis(300);
 
 /// 只等一个读取的结果。所有会话共享按剪贴板序号缓存的结果；
 /// poll 只取已经完成的结果，慢的系统调用不能暂停会话或堆积阻塞任务。
 /// 读的是剪贴板里现在的内容时一直等它（慢也不丢）；剪贴板换了内容、在等的读取 [`READ_TIMEOUT`] 还没返回，
 /// 就不再等它，读新的（不然新内容要等旧的读完才同步得出去）。卡着没返回的读取最多留 [`MAX_READS`] 个。
+/// 每个读取返回时第二项加一（[`changes`]），会话马上再 poll 取走结果，不用等下一次检查。
 #[derive(Default)]
-struct ClipboardReader(Mutex<Reads>);
+struct ClipboardReader(Mutex<Reads>, watch::Sender<u64>);
 
 type ReadResult = Result<Option<Arc<Clip>>, arboard::Error>;
 
@@ -304,6 +307,8 @@ struct Reads {
     running: Arc<AtomicUsize>,
     /// 连续读失败的次数
     failures: u32,
+    /// 上次读失败的时刻（见 [`RETRY_AFTER`]）
+    failed_at: Option<Instant>,
     /// 卡着的读取占满了名额，在等它们返回（只记一次日志）
     saturated: bool,
 }
@@ -354,7 +359,7 @@ impl ClipboardReader {
                     state.latest = Some((p.seq, clip));
                     state.pending = None;
                 }
-                // 下一次 poll 重读
+                // 隔 RETRY_AFTER 再重读
                 Ok(Err(e)) => {
                     state.failures += 1;
                     if state.failures == FAILURES_TO_WARN {
@@ -363,6 +368,7 @@ impl ClipboardReader {
                         debug!("reading the clipboard failed: {e}");
                     }
                     state.pending = None;
+                    state.failed_at = Some(now);
                 }
                 Err(TryRecvError::Closed) => {
                     warn!("reading the clipboard panicked");
@@ -396,7 +402,11 @@ impl ClipboardReader {
         {
             return Some(clip.clone());
         }
-        if state.pending.is_none() {
+        if state.pending.is_none()
+            && state
+                .failed_at
+                .is_none_or(|t| now.saturating_duration_since(t) >= RETRY_AFTER)
+        {
             if state.running.load(Ordering::Acquire) >= MAX_READS {
                 if !std::mem::replace(&mut state.saturated, true) {
                     warn!(
@@ -414,6 +424,7 @@ impl ClipboardReader {
                 slow: false,
             });
             let running = Running::start(&state.running);
+            let done = self.1.clone();
             tokio::task::spawn_blocking(move || {
                 let started = Instant::now();
                 let clip = read().map(|clip| {
@@ -430,6 +441,7 @@ impl ClipboardReader {
                     info!(?took, "a slow clipboard read returned");
                 }
                 let _ = tx.send(clip);
+                done.send_modify(|n| *n = n.wrapping_add(1));
             });
         }
         None
@@ -439,6 +451,11 @@ impl ClipboardReader {
 fn reader() -> &'static ClipboardReader {
     static READER: OnceLock<ClipboardReader> = OnceLock::new();
     READER.get_or_init(ClipboardReader::default)
+}
+
+/// 本机剪贴板的后台读取返回了（所有会话共用）：收到后再 [`ClipSync::poll`] 就能取到结果
+pub fn changes() -> watch::Receiver<u64> {
+    reader().1.subscribe()
 }
 
 /// 单个会话的同步状态。
@@ -532,6 +549,10 @@ impl airhand_link::controller::ClipboardSync for ClipSync {
 
     fn poll(&mut self) -> Option<Clip> {
         ClipSync::poll(self)
+    }
+
+    fn changes(&self) -> Option<watch::Receiver<u64>> {
+        Some(changes())
     }
 
     fn apply(&self, text: String) {
@@ -747,6 +768,43 @@ mod tests {
         assert!(writer.push(text("cancelled"), &synced));
         drop(synced);
         writer.drain(|_| panic!("a closed session must not write queued text"));
+    }
+
+    #[tokio::test]
+    async fn a_finished_read_wakes_the_sessions() {
+        let reader = ClipboardReader::default();
+        let mut done = reader.1.subscribe();
+        assert!(
+            reader
+                .poll(1, Instant::now(), || Ok(Some(Clip::Text("fast".into()))))
+                .is_none()
+        );
+        tokio::time::timeout(Duration::from_secs(2), done.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        let got = reader
+            .poll(1, Instant::now(), || panic!("reuse the finished read"))
+            .unwrap();
+        assert_eq!(got.as_deref(), Some(&Clip::Text("fast".into())));
+    }
+
+    /// 在真机上量一次检查（读剪贴板序号）要多久：`cargo test --lib -- --ignored sequence_is_cheap --nocapture`
+    #[test]
+    #[ignore = "measures the system clipboard on a real desktop"]
+    fn sequence_is_cheap() {
+        sequence();
+        const N: u32 = 10_000;
+        let start = Instant::now();
+        for _ in 0..N {
+            std::hint::black_box(sequence());
+        }
+        let each = start.elapsed() / N;
+        let per_second = each * (Duration::from_secs(1).as_millis() / POLL.as_millis()) as u32;
+        println!(
+            "sequence(): {each:?} per call, {per_second:?} per second for one session at {POLL:?}"
+        );
+        assert!(each < Duration::from_micros(500), "{each:?} per call");
     }
 }
 

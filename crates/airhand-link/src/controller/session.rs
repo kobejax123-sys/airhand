@@ -1357,10 +1357,14 @@ pub(super) async fn run(
             // 网页版：浏览器自己读剪贴板
             return std::future::pending().await;
         };
+        let mut changes = clip.lock().unwrap().changes();
         let mut tick = tokio::time::interval(CLIPBOARD_POLL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tick.tick().await;
+            tokio::select! {
+                _ = tick.tick() => {}
+                () = clip_read(&mut changes) => {}
+            }
             if files_out.paused() {
                 continue;
             }
@@ -1482,6 +1486,17 @@ fn utf8_chunk(pending: &mut Vec<u8>, data: &[u8]) -> (String, u32) {
     let keep = rest.len();
     pending.drain(..pending.len() - keep);
     (out, used)
+}
+
+/// 本机剪贴板的后台读取完成了（见 [`ClipboardSync::changes`]）；没有通知时一直等
+async fn clip_read(changes: &mut Option<tokio::sync::watch::Receiver<u64>>) {
+    if let Some(rx) = changes
+        && rx.changed().await.is_ok()
+    {
+        return;
+    }
+    *changes = None;
+    std::future::pending().await
 }
 
 /// 控制台已经关了（窗口关闭 / 浏览器断开），会话也就没必要继续了

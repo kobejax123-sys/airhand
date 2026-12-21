@@ -337,6 +337,8 @@ struct Desktop {
     /// 从同意控制时起同步，不把等待授权时复制的东西发出去。纯 Wayland 没有 X11 剪贴板。
     clip: Option<ClipSync>,
     clip_tick: Interval,
+    /// 剪贴板的后台读取返回了：马上取走结果，不用等 `clip_tick`
+    clip_changes: watch::Receiver<u64>,
     /// 剪贴板里的文件（见 `airhand_link::files`）。
     files: Option<airhand_link::files::Files>,
     permission_tick: Interval,
@@ -481,6 +483,7 @@ impl Desktop {
             host_mute: None,
             clip: None,
             clip_tick: ticker(clipboard::POLL),
+            clip_changes: clipboard::changes(),
             files: senders.files,
             permission_tick: ticker(PERMISSION_CHECK),
             display_tick: ticker(DISPLAY_CHECK),
@@ -1333,6 +1336,7 @@ impl Platform for Desktop {
         tokio::select! {
             event = sharing => event,
             _ = self.clip_tick.tick(), if self.clip.is_some() => Tick::Clipboard,
+            Ok(()) = self.clip_changes.changed(), if self.clip.is_some() => Tick::Clipboard,
             // 声音采集打不开 / 恢复了（只在控制端开着声音时）
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
             muted = audio::mute::Lease::changed(&mut self.host_mute) => Tick::HostMute(muted),
