@@ -158,54 +158,55 @@ fn probe_encoders(
 }
 
 pub fn has_hardware(codec: Codec) -> bool {
-    if codec != Codec::AV1 {
+    if codec != Codec::AV1 && codec != Codec::H265 {
         return !enum_hardware(codec).is_empty();
     }
-    // Intel UHD 等只有 AV1 解码能力的显卡也可能注册 AV1 编码器（#92）。
-    // available_codecs 缓存结果。只在首次协商时试编，不让卡在显卡驱动里的调用堵住握手。
-    match probe_av1_with_timeout() {
+    // Intel UHD 等只有 AV1 解码能力的显卡也可能注册 AV1 编码器（#92）；H.265 同样校验：
+    // 注册了不代表真能编。available_codecs 缓存结果。只在首次协商时试编，不让卡在显卡驱动里的调用堵住握手。
+    match probe_with_timeout(codec) {
         Ok(supported) => supported,
         Err(e) => {
-            tracing::warn!("not offering AV1 hardware encoding: {e:#}");
+            tracing::warn!("not offering {codec:?} hardware encoding: {e:#}");
             false
         }
     }
 }
 
-fn probe_av1_with_timeout() -> Result<bool> {
+fn probe_with_timeout(codec: Codec) -> Result<bool> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
-        .name("airhand-av1-probe".into())
+        .name("airhand-encoder-probe".into())
         .spawn(move || {
-            let _ = tx.send(probe_av1());
+            let _ = tx.send(probe_hardware(codec));
         })?;
     rx.recv_timeout(Duration::from_secs(3))
-        .context("waiting for the AV1 encoder probe")?
+        .context("waiting for the hardware encoder probe")?
 }
 
-fn probe_av1() -> Result<bool> {
-    let encoders = enum_mfts(Codec::AV1, None)?;
+fn probe_hardware(codec: Codec) -> Result<bool> {
+    let encoders = enum_mfts(codec, None)?;
     if encoders.is_empty() {
         return Ok(false);
     }
     let adapters = hardware_adapters().unwrap_or_default();
-    probe_av1_paths(&adapters, probe_adapter, || {
-        probe_encoders(encoders, Codec::AV1, None)
+    probe_encoder_paths(&adapters, codec, probe_adapter, || {
+        probe_encoders(encoders, codec, None)
     })?;
     Ok(true)
 }
 
-fn probe_av1_paths<T>(
+fn probe_encoder_paths<T>(
     adapters: &[(String, T)],
+    codec: Codec,
     mut gpu: impl FnMut(&T, Codec) -> Result<bool>,
     memory: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     // 和实际编码一样，优先 GPU 零拷贝。一块卡失败不代表另一块也不行。
     for (name, adapter) in adapters {
-        match gpu(adapter, Codec::AV1) {
+        match gpu(adapter, codec) {
             Ok(true) => return Ok(()),
             Ok(false) => {}
-            Err(e) => tracing::debug!(gpu = name, "AV1 GPU probe failed: {e:#}"),
+            Err(e) => tracing::debug!(gpu = name, ?codec, "GPU probe failed: {e:#}"),
         }
     }
     // 旧系统可能没有 MFTEnum2，有的硬件编码器也只能收内存里的画面。
@@ -841,7 +842,23 @@ impl MfEncoder {
                 Some(g) => enc.encode_gpu(g, key),
                 None => enc.encode(&black, key),
             };
-            test(&mut enc, true).context("test encode failed")?;
+            // 冒烟输出不会发送，但必须和真实编码一样：有关键帧、有数据（AV1 关键帧的有效性
+            // 由 submit 里的 av1_keyframe 保证）。编不出帧的注册编码器不能拿来用。
+            let smoke = test(&mut enc, true)
+                .context("test encode failed")?
+                .ok_or_else(|| anyhow!("test encode produced no output"))?;
+            if smoke.data.is_empty() {
+                bail!("test encode produced an empty frame");
+            }
+            if !smoke.key {
+                bail!("test encode did not produce a keyframe");
+            }
+            let delta = test(&mut enc, false)
+                .context("test delta encode failed")?
+                .ok_or_else(|| anyhow!("test delta encode produced no output"))?;
+            if delta.data.is_empty() {
+                bail!("test delta encode produced an empty frame");
+            }
             // 长期参考帧：标一帧、再只参考它编一帧，编码器报告的要和要求的一样才用（有的编码器认了属性却不照做，
             // 例如 Intel 的 AV1 编码器每一帧都说自己标进了 0 号槽位）。之后的第一帧总是关键帧，这几帧不会发出去
             if enc.ltr_slots > 0 {
@@ -1247,11 +1264,11 @@ mod tests {
             Ok(true)
         };
         // 只有核显，两个输入路径都打不开 MFT（#92）。独显可用时则保留 AV1。
-        assert!(probe_av1_paths(&adapters[..1], probe, || bail!("no encoder")).is_err());
-        probe_av1_paths(&adapters, probe, || panic!("unnecessary fallback")).unwrap();
+        assert!(probe_encoder_paths(&adapters[..1], Codec::AV1, probe, || bail!("no encoder")).is_err());
+        probe_encoder_paths(&adapters, Codec::AV1, probe, || panic!("unnecessary fallback")).unwrap();
         // 没有零拷贝路径或不能按 LUID 枚举，内存输入仍可用。
-        probe_av1_paths(&adapters, |_, _| Ok(false), || Ok(())).unwrap();
-        probe_av1_paths(&[], probe, || Ok(())).unwrap();
+        probe_encoder_paths(&adapters, Codec::AV1, |_, _| Ok(false), || Ok(())).unwrap();
+        probe_encoder_paths(&[], Codec::AV1, probe, || Ok(())).unwrap();
     }
 
     #[test]

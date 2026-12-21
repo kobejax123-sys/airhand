@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { cancelConnect, openSession, openTerminal, resetDraft } from "../lib/actions";
 import { watchLocalScreen } from "../lib/local-screen";
 import { api } from "../lib/api";
-import { bestCodec } from "../lib/codec";
+import { bestCodec, codecUsable } from "../lib/codec";
 import {
   codeDigits, extensionResolution, followsScreen, ORIENTATIONS, oriented, pasteCodes, requestsPairing,
   resolutionPresets, screenResolution, validControlCode, validPairing, type Orientation, type ResolutionDraft,
@@ -137,8 +137,12 @@ export function ConnectCard() {
   const relay = useStore(selectedRelay);
   const online = !!relay.server && relay.status.state === "connected";
   const serverProblem = relay.problem;
-  const codec = bestCodec(useStore((s) => s.decoders));
+  const decoders = useStore((s) => s.decoders);
+  // 输入的是我的设备里的：告诉用户是哪台，并沿用它上次记住的可用编码格式
   const known = useStore((s) => s.devices.find((d) => d.server === relay.server && d.code === code));
+  const savedCodec = known?.quality?.codec;
+  // 还不知道对方支持什么：先按记住的可用编码或本机能解码的选，连上后会按双方都支持的重新选
+  const codec = savedCodec && codecUsable(savedCodec, decoders) ? savedCodec : bestCodec(decoders);
   const codeInput = useRef<HTMLInputElement>(null);
   const pairingInput = useRef<HTMLInputElement>(null);
   const [feedback, setFeedback] = useState<MsgKey | null>(null);

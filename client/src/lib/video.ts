@@ -33,6 +33,8 @@ interface VideoOptions {
   presented?(): void;
   /** 增强（默认用 enhance.ts 的；测试里换掉）：返回画好的 canvas，null 时照原来的方法画 */
   enhance?: typeof enhanceFrame;
+  /** 非 H.264 格式收到画面但迟迟未解出第一帧时的自动降级超时（毫秒，默认 3500） */
+  decodeTimeoutMs?: number;
 }
 
 // macOS 上 AV1 硬解可能把整个缓冲区（例如 1920×1088）当成可见画面，桌面在左上角（#198）。
@@ -48,6 +50,7 @@ function hasExposedPadding(frame: VideoFrame, width: number, height: number): bo
 const MAX_QUEUED = 120;
 const MAX_BYTES = 32 * 1024 * 1024;
 const OUTPUT_TIMEOUT_MS = 2_000;
+const DECODE_TIMEOUT_MS = 3_500;
 export class VideoPlayer {
   decodeAvg = 0;
   private options: VideoOptions;
@@ -58,6 +61,7 @@ export class VideoPlayer {
   private waitKey = true;
   private decoded = 0;
   private outputTimer: ReturnType<typeof setTimeout> | undefined;
+  private fallbackTimer: ReturnType<typeof setTimeout> | undefined;
   private pending = new Map<number, number>();
   private queue: PendingVideo[] = [];
   private queuedBytes = 0;
@@ -101,8 +105,23 @@ export class VideoPlayer {
     this.waitKey = true;
     clearTimeout(this.timer);
     this.timer = undefined;
+    this.clearFallback();
     this.queue = [];
     this.queuedBytes = 0;
+  }
+
+  private clearFallback() {
+    clearTimeout(this.fallbackTimer);
+    this.fallbackTimer = undefined;
+  }
+
+  /** 非 H.264 迟迟解不出第一帧（缺关键帧、静止画面只有几帧）：超时自动降级换格式 */
+  private armFallback(codec: Codec) {
+    if (codec === "h264" || this.decoded > 0 || this.fallbackTimer !== undefined) return;
+    this.fallbackTimer = setTimeout(() => {
+      this.fallbackTimer = undefined;
+      if (this.decoded === 0 && this.codec === codec) this.unsupported(codec);
+    }, this.options.decodeTimeoutMs ?? DECODE_TIMEOUT_MS);
   }
 
   /** 画面不要了：连最后一帧也放掉 */
@@ -126,6 +145,8 @@ export class VideoPlayer {
 
   /** 一个画面包：头 + 码流（见 media.ts） */
   push(h: VideoHeader, data: Uint8Array) {
+    this.codec = h.codec;
+    this.armFallback(h.codec);
     const hostUs = h.captureUs;
     const v: PendingVideo = {
       key: h.key, codec: h.codec, seq: h.seq, width: h.width, height: h.height, hostUs, data, due: 0,
@@ -268,7 +289,10 @@ export class VideoPlayer {
             } finally { frame.close(); }
           }
           this.draw(image, timestamp);
-          if (this.decoded++ === 0) this.options.recovered();
+          if (this.decoded++ === 0) {
+            this.clearFallback();
+            this.options.recovered();
+          }
         },
         error: (e) => {
           console.warn("video decoder error", e);
