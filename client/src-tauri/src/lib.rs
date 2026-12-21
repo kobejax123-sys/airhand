@@ -409,7 +409,11 @@ fn show_console_window(app: &AppHandle) {
                 #[cfg(target_os = "macos")]
                 metal::clear_webview_background(&w);
                 #[cfg(windows)]
-                let _ = w.show();
+                {
+                    let _ = w.show();
+                    let _ =
+                        w.eval("document.documentElement?.setAttribute('data-console-shown', '');");
+                }
                 let _ = w.set_focus();
             }
             Err(e) => warn!("can't open the console: {e}"),

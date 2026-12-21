@@ -1,7 +1,8 @@
-import { lazy, Suspense, useEffect, useRef } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { GridView } from "./components/GridView";
 import { HomeView } from "./components/HomeView";
+import { Logo } from "./components/Logo";
 import { Popouts } from "./components/PopoutView";
 import { SessionView } from "./components/SessionView";
 import { SettingsView } from "./components/SettingsView";
@@ -60,6 +61,9 @@ function Main() {
   const view = useStore((s) => s.view);
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
+  const [showStartup, setShowStartup] = useState(() =>
+    api.kind === "desktop" && window.matchMedia("(prefers-reduced-motion: no-preference)").matches,
+  );
 
   useEffect(() => {
     const unVisibility = watchVisibility(document, store.setConsoleHidden, api.frame?.visibilityWindow());
@@ -162,6 +166,16 @@ function Main() {
             <SessionView key={active.id} s={active} />
           ) : (
             <HomeView />
+          )}
+          {showStartup && (
+            <div className="startup-screen" aria-hidden="true" onAnimationEnd={(e) => {
+              if (e.target === e.currentTarget) setShowStartup(false);
+            }}>
+              <div className="startup-brand">
+                <div className="startup-icon"><Logo size={84} /></div>
+                <span>Airhand</span>
+              </div>
+            </div>
           )}
         </main>
       </WallpaperProvider>

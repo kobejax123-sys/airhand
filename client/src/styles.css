@@ -140,16 +140,6 @@ body,
 body {
   font-size: var(--type-body);
 }
-/* WebView2 冷启动时先画出不依赖图片和玻璃滤镜的首帧。React 挂载后自动让位。 */
-.os-win #root:empty::before {
-  content: "Airhand";
-  display: grid;
-  place-content: center;
-  height: 100%;
-  color: var(--primary);
-  font-size: var(--type-title);
-  font-weight: 600;
-}
 button {
   font: inherit;
   color: inherit;
@@ -284,6 +274,82 @@ p {
   flex-direction: column;
   position: relative;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .startup-screen {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    pointer-events: none;
+    background: radial-gradient(ellipse at center, var(--accent-soft), transparent 66%), var(--bg);
+    animation: startup-reveal 240ms var(--ease) 440ms both;
+  }
+
+  .startup-brand {
+    display: grid;
+    justify-items: center;
+    gap: 18px;
+    color: var(--text);
+    font-size: var(--type-title);
+    font-weight: 650;
+    letter-spacing: .025em;
+    animation: startup-brand-in 360ms var(--ease) both;
+    animation-play-state: var(--startup-play-state, running);
+  }
+
+  .startup-icon {
+    position: relative;
+    isolation: isolate;
+  }
+
+  .startup-icon::before,
+  .startup-icon::after {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: -16px;
+    border: 1px solid var(--primary);
+    border-radius: 50%;
+    animation: startup-signal 480ms var(--ease) both;
+    animation-play-state: var(--startup-play-state, running);
+  }
+
+  .startup-icon::after { animation-delay: 75ms; }
+
+  /* Windows 先隐藏建窗。等原生窗口显示再播放，信号丢失时底图也会自行退出。 */
+  .os-win:not([data-console-shown]) .startup-screen {
+    animation: startup-wait 2.4s step-end forwards;
+    --startup-play-state: paused;
+  }
+
+  @keyframes startup-brand-in {
+    from { opacity: .65; transform: translateY(6px) scale(.94); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  @keyframes startup-signal {
+    from { opacity: 0; transform: scale(.72); }
+    20% { opacity: .42; }
+    to { opacity: 0; transform: scale(1.75); }
+  }
+
+  @keyframes startup-reveal {
+    from { opacity: 1; }
+    to { opacity: 0; visibility: hidden; }
+  }
+
+  @keyframes startup-wait {
+    to { visibility: hidden; }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .startup-screen { display: none; }
+}
+
 /* Linux：系统不给无边框窗口画阴影，自己画一圈细边框（最大化、全屏时不要） */
 html.os-linux:not(.maximized) .app:not(.immersive)::after {
   content: "";
