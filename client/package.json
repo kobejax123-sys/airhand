@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "npm run typecheck && node --test tests/*.test.ts",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "build:windows": "node scripts/build-windows-installer.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.4",

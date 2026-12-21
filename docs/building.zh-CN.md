@@ -69,7 +69,7 @@ cd client
 npm install
 $env:AIRHAND_SERVER    = "relay.example.com:4433"
 $env:AIRHAND_SERVER_FP = "<服务器证书指纹>"
-npm run tauri build
+npm run build:windows
 ```
 
 macOS / Linux：
@@ -82,16 +82,18 @@ export AIRHAND_SERVER_FP=<服务器证书指纹>
 npm run tauri build
 ```
 
-生成的文件都在 `client/src-tauri/target/release/` 下：
+Windows 的成品在 `client/setup/target/`，其他平台的成品在 `client/src-tauri/target/release/`：
 
 | 系统 | 文件 |
 |---|---|
-| Windows | `bundle/nsis/Airhand_<版本>_x64-setup.exe`：安装程序 |
+| Windows | `Airhand_<版本>_windows-x64-setup.exe`：安装程序 |
 | macOS | `bundle/macos/Airhand.app`（约 8 MB）、`bundle/dmg/Airhand_<版本>_<架构>.dmg` |
 | Linux | `airhand`（单个文件，约 10 MB）、`bundle/deb/Airhand_<版本>_amd64.deb`（会自动装上托盘、声音、GStreamer 依赖） |
 
 ### Windows 说明
 
+- `npm run build:windows` 把 NSIS 安装核心封装进 WebView2 安装界面。`npm run tauri build` 产出的 NSIS 核心位于 `client/src-tauri/target/release/bundle/nsis/`
+- 交互卸载先询问是否删除应用数据、是否移除 Airhand 安装的虚拟显示器驱动，再由 NSIS 执行。没有 WebView2 时使用原生 NSIS 界面
 - 安装程序可以为所有用户安装并注册系统服务，也可以仅为当前用户安装（见 [Windows 安装版](usage.zh-CN.md#windows-安装版)），附加步骤在 `client/src-tauri/windows/hooks.nsh`
 - 远程终端随包使用微软的 [ConPTY](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/)（MIT）。`tauri dev` 和 `tauri build` 在编译前运行 `client/scripts/fetch-conpty.mjs`，用 Windows 自带的 `tar.exe` 提取到 `client/src-tauri/windows/conpty/`。版本、包和各文件的 SHA-256 固定在 `windows/conpty.json`，打包前再次核对，校验失败会停止构建。首次下载后可离线复用，不提交二进制文件。直接用 Cargo 开发时，先在 `client/` 运行 `node scripts/fetch-conpty.mjs`；缺少这些文件时程序会回退到系统 ConPTY
 - 虚拟显示器驱动（MttVDD，见[虚拟显示器](usage.zh-CN.md#虚拟显示器)）在 `client/src-tauri/windows/vdd/` 里，打包时放进安装目录的 `vdd\`（`tauri.windows.conf.json` 的 `resources`）。这几个文件原样取自它的发布包、带着签名，不要改；更新方法见那里的 `README.md`

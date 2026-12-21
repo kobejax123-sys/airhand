@@ -21,15 +21,15 @@
 ;   升级前本会话里开着托盘的话（它等着的命名事件 Local\Airhand.Quit 在），装好后以登录的用户的身份重新打开：
 ;   远程帮别人升级时，连接随之恢复；
 ; * 卸载：运行 `--uninstall`：删除这一份注册的服务、启动项、安装位置记录，让它的托盘退出。
-; 卸载（不是升级）时还删除安装目录里程序运行时生成的文件（config.toml）、安装程序和 Tauri 记下的注册表项和应用数据目录
-; （不管有没有勾选"删除应用程序数据"）、防火墙里为 airhand.exe 添加的规则、任务管理器"启动应用"里对它的启用 / 禁用记录
+; 卸载时勾选"删除应用程序数据"才删除配置、防窥图片、安装位置记录和应用数据目录。非升级卸载还清理
+; 防火墙里为 airhand.exe 添加的规则、任务管理器"启动应用"里对它的启用 / 禁用记录
 ; （删掉 Run 项时系统不删它，留着的话重新安装后 Run 项还被"已禁用"挡着，见 src/winsvc/mod.rs 的 STARTUP_APPROVED_KEY）。
 ; 第一次安装（不是升级）时也删一次这条记录：以前的版本卸载时没删。升级时保留，那是用户在任务管理器里的选择。
 ;
 ; 升级时如果选择"先卸载旧版本"，旧版本的卸载程序由新的安装程序启动：安装程序启动时设置环境变量 AIRHAND_UPGRADE，
-; 卸载程序继承了它，就保留 config.toml（控制码、服务器设置、控制台的"我的设备"）。直接卸载时没有这个变量，配置文件一起删除。
+; 卸载程序继承了它，就保留 config.toml（控制码、服务器设置、控制台的"我的设备"）。
 ; 重新运行同一个版本的安装程序、在里面选"卸载 Airhand"是真的卸载：安装程序还把自己的版本放进 AIRHAND_INSTALLER_VERSION，
-; 卸载程序看到和自己的版本一样，就照样全部删除。被动安装（/P）遇到同一个版本时会自动先卸载再装，那是重装，不传版本、保留配置。
+; 卸载程序看到和自己的版本一样，就按照勾选结果清理。被动安装（/P）遇到同一个版本时会自动先卸载再装，那是重装，不传版本、保留配置。
 ; 这两个变量只给旧版本的卸载程序用（"已安装旧版本"页面上，复制文件之前），开始复制文件时（PREINSTALL）就清掉：
 ; 没有提升权限时 RunAsUser 直接 ShellExecute，之后由安装程序打开的 Airhand 会继承它们，它再启动卸载程序的话
 ; （仅为我安装的那份给为所有用户安装的那份让开时，见 src/winsvc/user.rs 的 step_aside），卸载就被当成了升级。
@@ -71,6 +71,9 @@
 !define AIRHAND_VDDKEY "Software\Airhand\VirtualDisplay"
 
 !include nsDialogs.nsh
+!define MUI_HEADERIMAGE_RIGHT
+!define AIRHAND_UNINSTALL_UI "airhand-uninstall-ui.exe"
+!define AIRHAND_UNINSTALL_UI_SOURCE "${__FILEDIR__}\${AIRHAND_UNINSTALL_UI}"
 !include WinVer.nsh
 
 ; usbip-win2 的版本（见文件开头）：安装时按它拼 GitHub Releases 的下载地址，不在构建机上下载。
@@ -431,7 +434,17 @@ FunctionEnd
       ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --install-vdd' $0
     ${Else}
       ReadRegDWORD $1 HKLM "${AIRHAND_VDDKEY}" "Asked"
-      ${If} $1 <> 1
+      ${If} ${Silent}
+        ClearErrors
+        ${GetOptions} $CMDLINE "/AIRHAND_VDD=" $2
+        ${IfNot} ${Errors}
+          WriteRegDWORD HKLM "${AIRHAND_VDDKEY}" "Asked" 1
+          ${If} $2 == "1"
+            DetailPrint "Installing the virtual display driver…"
+            ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --install-vdd' $0
+          ${EndIf}
+        ${EndIf}
+      ${ElseIf} $1 <> 1
       ${AndIfNot} ${Silent}
       ${AndIf} $PassiveMode <> 1
         WriteRegDWORD HKLM "${AIRHAND_VDDKEY}" "Asked" 1
@@ -446,6 +459,14 @@ FunctionEnd
         ${EndIf}
         airhand_vdd_done:
       ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} ${Silent}
+    ClearErrors
+    ${GetOptions} $CMDLINE "/AIRHAND_DESKTOP=" $2
+    ${IfNot} ${Errors}
+    ${AndIf} $2 == "0"
+      Delete "$DESKTOP\${PRODUCTNAME}.lnk"
     ${EndIf}
   ${EndIf}
   ; 虚拟 USB 设备的驱动 usbip-win2（见文件开头）：在启动服务、托盘之前装好
@@ -516,6 +537,9 @@ FunctionEnd
   ${If} $AirhandRelaunch = 1
     nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
   ${EndIf}
+  SetOutPath "$INSTDIR"
+  File "${AIRHAND_UNINSTALL_UI_SOURCE}"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
 ; ───────────────────────────── 卸载程序 ─────────────────────────────
@@ -526,10 +550,10 @@ Var AirhandVddCheckbox
 UninstPage custom un.AirhandVddPage un.AirhandVddPageLeave
 
 Function un.AirhandVddPage
-  StrCpy $AirhandRemoveVdd 0
   ${If} ${Silent}
     Abort
   ${EndIf}
+  StrCpy $AirhandRemoveVdd 0
   Push $0
   ; 被动卸载、升级时由安装程序启动的旧版本卸载程序：不问，留着
   ClearErrors
@@ -583,6 +607,37 @@ Function un.AirhandGuiInit
     ${EndIf}
     Quit
   ${EndIf}
+  ; 升级与被动卸载沿用 NSIS 流程；交互卸载先收集用户选择。
+  ClearErrors
+  ${GetOptions} $CMDLINE "/P" $0
+  ${IfNot} ${Errors}
+    Return
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $CMDLINE "/UPDATE" $0
+  ${IfNot} ${Errors}
+    Return
+  ${EndIf}
+  ReadEnvStr $0 AIRHAND_UPGRADE
+  ${If} $0 != "1"
+  ${AndIf} ${FileExists} "$INSTDIR\${AIRHAND_UNINSTALL_UI}"
+    ClearErrors
+    ExecWait '"$INSTDIR\${AIRHAND_UNINSTALL_UI}" --uninstall-options "$INSTDIR"' $0
+    ${IfNot} ${Errors}
+      ${If} $0 == 2
+        SetErrorLevel 2
+        Quit
+      ${ElseIf} $0 >= 10
+      ${AndIf} $0 <= 13
+        ; 让 NSIS 从自己的临时副本运行，释放安装目录里的卸载程序。
+        ClearErrors
+        Exec '"$INSTDIR\uninstall.exe" /P /AIRHAND_OPTIONS=$0'
+        ${IfNot} ${Errors}
+          Quit
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
 FunctionEnd
 
 ; 卸载程序属于哪一份安装：按所在的位置找（卸载信息里的 InstallLocation，带引号），切换到那种方式。
@@ -616,6 +671,28 @@ FunctionEnd
     SetErrorLevel 740 ; ERROR_ELEVATION_REQUIRED
     Quit
   ${EndIf}
+  ; 有界面的旧包升级同样保留用户数据。明确卸载同版本时使用勾选结果。
+  ReadEnvStr $0 AIRHAND_UPGRADE
+  ReadEnvStr $1 AIRHAND_INSTALLER_VERSION
+  ${If} $0 == "1"
+  ${AndIf} $1 != "${VERSION}"
+    StrCpy $DeleteAppDataCheckboxState 0
+  ${ElseIf} $PassiveMode = 1
+    ClearErrors
+    ${GetOptions} $CMDLINE "/AIRHAND_OPTIONS=" $0
+    ${IfNot} ${Errors}
+    ${AndIf} $0 >= 10
+    ${AndIf} $0 <= 13
+      IntOp $0 $0 - 10
+      IntOp $DeleteAppDataCheckboxState $0 & 1
+      ReadRegStr $1 HKLM "${AIRHAND_VDDKEY}" "Instance"
+      ${If} $0 >= 2
+      ${AndIf} $1 != ""
+        StrCpy $AirhandRemoveVdd ${BST_CHECKED}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Delete "$INSTDIR\${AIRHAND_UNINSTALL_UI}"
   DetailPrint "Removing Airhand…"
   nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall'
   Pop $0
@@ -650,17 +727,18 @@ FunctionEnd
   ${EndIf}
   ${If} $UpdateMode <> 1
   ${AndIf} $0 != "1"
-    Delete "$INSTDIR\config.toml"
-    Delete "$INSTDIR\config.toml.tmp"
-    Delete "$INSTDIR\airhand-privacy.png"
-    Delete "$INSTDIR\airhand-privacy.png.tmp"
-    RMDir "$INSTDIR"
-    ; 安装程序记下的安装位置和语言（Tauri 只在勾选"删除应用程序数据"时删除）
-    DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
-    DeleteRegKey /ifempty SHCTX "${MANUKEY}"
-    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
-    DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
-    DeleteRegKey /ifempty HKCU "${MANUKEY}"
+    ${If} $DeleteAppDataCheckboxState = 1
+      ; Tauri 模板已删除应用数据目录和安装记录。这里清理 Airhand 写在程序旁边的数据。
+      Delete "$INSTDIR\config.toml"
+      Delete "$INSTDIR\config.toml.tmp"
+      Delete "$INSTDIR\airhand-privacy.png"
+      Delete "$INSTDIR\airhand-privacy.png.tmp"
+      RMDir "$INSTDIR"
+    ${EndIf}
+    ; 删除应用数据时，Tauri 已把 shell 上下文切到当前用户。
+    ${If} $MultiUser.InstallMode == "AllUsers"
+      SetShellVarContext all
+    ${EndIf}
     ; 仅为我安装时记下的安装位置：PREUNINSTALL 的 --uninstall 已经删了值，键空了的话这里删掉（不依赖它和 MANUKEY 同名）
     DeleteRegKey /ifempty HKCU "${AIRHAND_USERKEY}"
     ; 任务管理器"启动应用"里对 Run 项的启用 / 禁用记录（见文件开头）：为所有用户安装时在 HKLM，仅为我安装时在 HKCU
@@ -672,11 +750,6 @@ FunctionEnd
       DeleteRegKey HKLM "${AIRHAND_VDDKEY}"
     ${EndIf}
     DeleteRegKey /ifempty HKLM "${MANUKEY}"
-    ; Tauri 的应用数据目录（含当前用户的主页背景；升级时保留）。
-    ; 要在上面按 SHCTX 删完之后再切换到当前用户
-    SetShellVarContext current
-    RMDir /r "$APPDATA\${BUNDLEID}"
-    RMDir /r "$LOCALAPPDATA\${BUNDLEID}"
     ; 用户在 Windows 防火墙的提示里允许 airhand.exe 时系统添加的规则（仅为我安装、没有管理员权限的话删不掉）
     nsExec::ExecToLog '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name=all program="$INSTDIR\${MAINBINARYNAME}.exe"'
     Pop $0

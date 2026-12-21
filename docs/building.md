@@ -69,7 +69,7 @@ cd client
 npm install
 $env:AIRHAND_SERVER    = "relay.example.com:4433"
 $env:AIRHAND_SERVER_FP = "<server certificate fingerprint>"
-npm run tauri build
+npm run build:windows
 ```
 
 macOS / Linux:
@@ -82,16 +82,18 @@ export AIRHAND_SERVER_FP=<server certificate fingerprint>
 npm run tauri build
 ```
 
-The output is under `client/src-tauri/target/release/`:
+Windows output is under `client/setup/target/`. Other platforms use `client/src-tauri/target/release/`.
 
 | System | Files |
 |---|---|
-| Windows | `bundle/nsis/Airhand_<version>_x64-setup.exe`: the installer |
+| Windows | `Airhand_<version>_windows-x64-setup.exe`: the installer |
 | macOS | `bundle/macos/Airhand.app` (~8 MB), `bundle/dmg/Airhand_<version>_<arch>.dmg` |
 | Linux | `airhand` (single file, ~10 MB), `bundle/deb/Airhand_<version>_amd64.deb` (pulls in the tray, audio and GStreamer dependencies) |
 
 ### Windows notes
 
+- `npm run build:windows` embeds the NSIS installer in the WebView2 setup interface. `npm run tauri build` produces the NSIS installer in `client/src-tauri/target/release/bundle/nsis/`
+- Interactive uninstall asks whether to remove application data and the virtual display driver installed by Airhand. NSIS applies those choices. The native NSIS interface is available when WebView2 is missing
 - The installer installs for all users and registers the system service, or installs just for the current user (see [Windows installation](usage.md#windows-installation)); its extra steps are in `client/src-tauri/windows/hooks.nsh`
 - Remote terminals use Microsoft's redistributable [ConPTY](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/) (MIT). Before compilation, `tauri dev` and `tauri build` run `client/scripts/fetch-conpty.mjs`, which uses Windows' `tar.exe` to extract files into `client/src-tauri/windows/conpty/`. `windows/conpty.json` pins the version and SHA-256 of the package and each file. Bundling rechecks the files and fails if verification fails. Cached binaries work offline and aren't committed. For direct Cargo builds run `node scripts/fetch-conpty.mjs` in `client/` first; without those files the app falls back to the system ConPTY
 - The virtual display driver (MttVDD, see [Virtual display](usage.md#virtual-display)) is in `client/src-tauri/windows/vdd/` and is packaged into `vdd\` in the install directory (`resources` in `tauri.windows.conf.json`). The files are taken unchanged from its release and carry its signature, so don't edit them; the `README.md` there explains how to update them

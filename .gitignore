@@ -5,6 +5,7 @@ client/src-tauri/gen/
 # Windows 终端：client/scripts/fetch-conpty.mjs 从微软的 NuGet 包提取
 client/src-tauri/windows/conpty/conpty.dll
 client/src-tauri/windows/conpty/*/OpenConsole.exe
+client/src-tauri/windows/airhand-uninstall-ui.exe
 *.log
 web/.env
 # 根目录的 .env：docker-compose.yml 的变量（如固定镜像版本的 AIRHAND_VERSION）

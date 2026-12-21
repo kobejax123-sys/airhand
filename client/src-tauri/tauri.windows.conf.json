@@ -3,9 +3,18 @@
   "build": {
     "beforeDevCommand": "node scripts/fetch-conpty.mjs && npm run dev",
     "beforeBuildCommand": "node scripts/fetch-conpty.mjs && npm run build",
-    "beforeBundleCommand": "node scripts/fetch-conpty.mjs"
+    "beforeBundleCommand": "node scripts/fetch-conpty.mjs && node scripts/build-windows-installer.mjs --prepare"
   },
   "bundle": {
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "windows/header.bmp",
+        "sidebarImage": "windows/sidebar.bmp",
+        "uninstallerHeaderImage": "windows/header.bmp"
+      }
+    },
     "resources": {
       "licenses/libaom.txt": "licenses/libaom.txt",
       "windows/conpty": "conpty",

@@ -1,0 +1,24 @@
+1 24 "setup.manifest"
+32512 ICON "../src-tauri/icons/icon.ico"
+
+1 VERSIONINFO
+FILEVERSION AIRHAND_VERSION_NUMBERS
+PRODUCTVERSION AIRHAND_VERSION_NUMBERS
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "Airhand Setup"
+            VALUE "ProductName", "Airhand"
+            VALUE "FileVersion", AIRHAND_VERSION
+            VALUE "ProductVersion", AIRHAND_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

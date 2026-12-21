@@ -171,12 +171,12 @@ jobs:
         working-directory: client
         run: |
           npm ci --no-audit --no-fund
-          npx tauri build
+          npm run build:windows
 
       - name: Collect
         run: |
           mkdir -p dist
-          cp client/src-tauri/target/release/bundle/nsis/*-setup.exe "dist/Airhand_${VERSION}_windows-x64-setup.exe"
+          cp "client/setup/target/Airhand_${VERSION}_windows-x64-setup.exe" dist/
           ls -l dist
 
       - uses: actions/upload-artifact@v7
