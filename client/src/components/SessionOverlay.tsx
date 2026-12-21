@@ -6,6 +6,18 @@ import { problemText } from "../lib/messages";
 import type { Session } from "../lib/store";
 import { IconKey, IconRefresh, IconWarn } from "./Icons";
 
+export function VideoLoadingOverlay() {
+  const t = useT();
+  return (
+    <div className="stage-overlay">
+      <div className="overlay-card" role="status">
+        <span className="spinner large" aria-hidden="true" />
+        <span className="overlay-title">{t("session.loadingVideo")}</span>
+      </div>
+    </div>
+  );
+}
+
 /** 桌面和终端共用。每次离开断开状态时卸载，避免保留上一次的配对码。 */
 export function SessionOverlay({ s }: { s: Session }) {
   const t = useT();

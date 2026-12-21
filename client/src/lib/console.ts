@@ -49,8 +49,8 @@ export interface ViewOutput {
   cursor(pkt: Uint8Array): void;
   /** 本机实际解不了这种格式 */
   undecodable(codec: Codec): void;
-  /** 解出了画面（之前的解码问题没了） */
-  recovered(): void;
+  /** 第 stream 路已解码并绘制首帧（之前的解码问题没了） */
+  recovered(stream: number): void;
   /** 约每秒一次：平均解码耗时、音画同步 */
   stats(decodeMs: number, sync: AvSyncStats): void;
 }
@@ -286,9 +286,11 @@ export class ConsoleLink {
       case "undecodable":
         this.views.get(m.id)?.undecodable(m.codec);
         return;
-      case "recovered":
-        this.views.get(m.id)?.recovered();
+      case "recovered": {
+        const view = this.chans.get(m.ch)?.view;
+        if (view) this.views.get(view.id)?.recovered(m.stream);
         return;
+      }
       case "screenOutput":
         this.views.get(m.id)?.screenOutput(m.generation, m.state);
         return;

@@ -117,7 +117,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     newCanvas(home: any) { const c: any = fakeCanvas(); c.home = home; return c; },
     popouts: new Map(), opening: new Map(),
     view: { setSync() {}, setAudio() {}, setLayout() {}, dispose() {}, addCanvas() {}, requestKeyframe() { calls.push(["keyframe"]); } },
-    frames: [{ w: 16, h: 9 }],
+    frames: [{ w: 16, h: 9 }], presentedStreams: new Set(),
     input: { reset() {} },
     cursorSlots: new Map(), resume: null, hostKey: null, safety: null, pairing: null,
     onlineAt: -1, attemptAt: 0, retries: 0, dismissedTips: new Set(),

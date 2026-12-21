@@ -51,7 +51,7 @@ import {
 } from "./Icons";
 import { Popover } from "./Popover";
 import { RouteIndicator } from "./Route";
-import { SessionOverlay } from "./SessionOverlay";
+import { SessionOverlay, VideoLoadingOverlay } from "./SessionOverlay";
 import { ShortcutPicker, SystemShortcuts } from "./SystemShortcuts";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
@@ -873,6 +873,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
 
         {!live && <SessionOverlay key={s.state} s={s} />}
+        {s.loadingVideo && <VideoLoadingOverlay />}
 
         {notice && (
           <button className="notice" onClick={() => { s.dismissNotice(); s.focus(); }}>

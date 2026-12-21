@@ -15,6 +15,7 @@ import { SystemShortcuts } from "./SystemShortcuts";
 import { ApplicationStatus } from "./ApplicationPanel";
 import { AnnotationPanel, AnnotationToggle } from "./Annotation";
 import { RouteIndicator } from "./Route";
+import { VideoLoadingOverlay } from "./SessionOverlay";
 
 /** 所有会话的弹出窗口里的界面 */
 export function Popouts() {
@@ -100,6 +101,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           </div>
         </div>
       )}
+      {s.loadingVideoInPopout(p) && <VideoLoadingOverlay />}
       {live && s.application && (!seamless || !s.appReady || s.appState === "minimized") && <ApplicationStatus s={s} />}
       {live && s.annotating && <AnnotationPanel s={s} screen={p.screen} />}
       {live && !s.annotating && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}

@@ -267,8 +267,8 @@ export class VideoPlayer {
               return;
             } finally { frame.close(); }
           }
-          if (this.decoded++ === 0) this.options.recovered();
           this.draw(image, timestamp);
+          if (this.decoded++ === 0) this.options.recovered();
         },
         error: (e) => {
           console.warn("video decoder error", e);

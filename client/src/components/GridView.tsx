@@ -41,12 +41,12 @@ function Tile({ s }: { s: RemoteSession }) {
         {s.application && (!s.appWindow || s.isPopped(0)) ? (
           <div className="tile-overlay">{t(s.appWindow ? "session.inWindow" : "apps.choose")}</div>
         ) : <CanvasHost s={s} interactive={false} />}
-        {s.state !== "live" && (
+        {(s.state !== "live" || s.loadingVideo) && (
           <div className="tile-overlay">
             {s.state === "closed" || s.state === "waiting" ? (
               <span>{sessionStateText(s)}</span>
             ) : (
-              <span className="spinner" />
+              <span className="spinner" role="status" aria-label={s.loadingVideo ? t("session.loadingVideo") : sessionStateText(s)} />
             )}
           </div>
         )}

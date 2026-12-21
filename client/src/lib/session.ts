@@ -320,6 +320,8 @@ export class RemoteSession implements GamepadTarget {
   private readonly opening = new Map<string, Popout>();
   /** 每一路画面的大小（像素） */
   private frames: { w: number; h: number }[] = [{ w: 16, h: 9 }];
+  /** 当前连接已绘制首帧的画面。重连前留下的旧画面不算。 */
+  private readonly presentedStreams = new Set<number>();
   /**
    * 只看一个显示器时看哪个（同时看所有的时候它是第 0 路）：用户选的，还没选过时是对方开始时给的。按名字记着：
    * 对方插拔显示器时序号可能变
@@ -461,7 +463,7 @@ export class RemoteSession implements GamepadTarget {
       },
       cursor: (pkt) => this.onCursor(pkt),
       undecodable: (codec) => this.onUndecodable(codec),
-      recovered: () => this.videoRecovered(),
+      recovered: (stream) => this.videoRecovered(stream),
       stats: (decodeMs, sync) => {
         if (!this.nativeRect) this.decodeMs = decodeMs;
         this.videoSync = sync;
@@ -559,6 +561,7 @@ export class RemoteSession implements GamepadTarget {
       if (this.attempt.accepts(gen)) this.onEvent(ev);
     };
     this.hostPlatform = null;
+    this.presentedStreams.clear();
     this.viewOnlyLocked = null;
     this.viewOnlyPending = false;
     this.annotationGeneration = 0;
@@ -1045,8 +1048,29 @@ export class RemoteSession implements GamepadTarget {
     return this.syncOn;
   }
 
-  private videoRecovered() {
-    if (this.notice?.kind === "h264Undecodable") { this.notice = null; this.emit(); }
+  private get waitingForVideo(): boolean {
+    const notice = this.notice;
+    return this.state === "live" && !this.application && this.displays.length > 0
+      && (!this.extension || this.extensionState === "on")
+      && notice?.kind !== "noDisplays" && notice?.kind !== "captureFailed" && notice?.kind !== "h264Undecodable"
+      && !(notice?.kind === "missingPermissions" && notice.screen);
+  }
+
+  get loadingVideo(): boolean {
+    return this.waitingForVideo && this.mainStreams.every((stream) => !this.presentedStreams.has(stream));
+  }
+
+  loadingVideoInPopout(popout: Popout): boolean {
+    const stream = this.canvasHome.indexOf(popout);
+    return this.waitingForVideo && stream >= 0 && !this.presentedStreams.has(stream);
+  }
+
+  private videoRecovered(stream: number) {
+    const first = !this.presentedStreams.has(stream);
+    const recovered = this.notice?.kind === "h264Undecodable";
+    this.presentedStreams.add(stream);
+    if (recovered) this.notice = null;
+    if (first || recovered) this.emit();
   }
 
   /**
@@ -1337,7 +1361,7 @@ export class RemoteSession implements GamepadTarget {
     this.watchNative();
     this.frames[0] = { w: status.width, h: status.height };
     this.canvases[0].classList.add("metal-ready");
-    this.videoRecovered();
+    this.videoRecovered(0);
     this.layout();
   }
 

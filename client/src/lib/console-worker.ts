@@ -69,7 +69,7 @@ export type FromWorker =
   /** 第 stream 路画面的大小变了 */
   | { t: "size"; id: number; stream: number; w: number; h: number; firstSeq?: number }
   | { t: "undecodable"; id: number; codec: Codec }
-  | { t: "recovered"; id: number }
+  | { t: "recovered"; ch: number; stream: number }
   | { t: "screenOutput"; id: number; generation: number; state: CameraState }
   /** 约每秒一次：平均解码耗时（最慢的一路）、音画同步 */
   | { t: "stats"; id: number; decodeMs: number; sync: AvSyncStats }
@@ -155,7 +155,9 @@ class View {
       sync: this.sync,
       requestKeyframe: () => this.requestKeyframe(stream),
       unsupported: (codec) => post({ t: "undecodable", id, codec }),
-      recovered: () => post({ t: "recovered", id }),
+      recovered: () => {
+        if (this.chan) post({ t: "recovered", ch: this.chan.ch, stream });
+      },
       resized: (w, h) => post({ t: "size", id, stream, w, h, firstSeq }),
       presented: () => {
         if (stream === 0) this.output?.update();
