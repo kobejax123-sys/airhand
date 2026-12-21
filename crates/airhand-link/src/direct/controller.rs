@@ -21,7 +21,9 @@ use tracing::{debug, info, warn};
 
 use super::socket::Listening;
 use super::tls::{Cert, SERVER_NAME, client_config};
-use super::{Paths, Punch, candidates, usable};
+use super::{
+    AUX_CTRL_SOCKETS, Paths, Punch, aux_punch, bind_aux, candidates, primary_public_v4, usable,
+};
 use crate::lanes::{Feed, accept_direct, open_lane};
 
 /// 最多花这么久连被控端的直连（被控端那边也在等这么久）
@@ -225,7 +227,7 @@ pub(crate) async fn run(s: Session) {
                 }
             }
         };
-        let conn = match conn {
+        let (conn, _aux) = match conn {
             Ok(c) => c,
             Err(state) => {
                 diagnostics.failed(state);
@@ -286,21 +288,62 @@ async fn connect(
     addrs: &[SocketAddr],
     punch: &Punch,
     listening: &mut Listening<'_>,
-) -> Result<Connection, PathState> {
+) -> Result<(Connection, Option<Endpoint>), PathState> {
     if addrs.is_empty() {
         return Err(PathState::Unavailable);
     }
     let config = client_config(cert, host.cert).map_err(|_| PathState::Unavailable)?;
-    let mut shots = punch.shots(addrs, host.punch);
+    let mut shots = punch.shots(addrs, host.punch, super::spray_targets(addrs, host.round));
     let mut handshake = false;
     let mut attempts = JoinSet::new();
-    let dial = |addr| {
-        let connecting = endpoint.connect_with(config.clone(), addr, SERVER_NAME);
-        async move { anyhow::Ok(connecting?.await?) }
+    let dial = |ep: &Endpoint, aux: Option<usize>, addr| {
+        let connecting = ep.connect_with(config.clone(), addr, SERVER_NAME);
+        async move { (aux, async { anyhow::Ok(connecting?.await?) }.await) }
     };
     for &addr in addrs {
-        attempts.spawn(dial(addr));
+        attempts.spawn(dial(endpoint, None, addr));
     }
+    // 第 2 轮起另开一批 socket 往被控端打洞：对称 NAT 给每个 socket 分一个不同的端口，
+    // 被控端扫端口扫中其中一个时，从收到打洞包的那个 socket 连过去
+    let mut aux = Vec::new();
+    let mut aux_tasks = JoinSet::new();
+    let (aux_tx, mut aux_heard) = mpsc::channel(AUX_CTRL_SOCKETS);
+    if host.round >= 2
+        && let Some(target) = primary_public_v4(addrs)
+    {
+        for idx in 0..AUX_CTRL_SOCKETS {
+            let Ok((ep, p, raw)) = bind_aux(target, None) else {
+                break;
+            };
+            let (tx, token, peer) = (aux_tx.clone(), listening.token, host.punch);
+            aux_tasks.spawn(async move {
+                // 不预置地址：收到的每个打洞包（包括来自对方已公布端口的）都报告出来，从这个 socket 连过去
+                let mut heard = p.listen_with(token, &[]);
+                let punching = aux_punch(&p, target, peer, idx);
+                tokio::pin!(punching);
+                let mut punched = false;
+                loop {
+                    tokio::select! {
+                        () = &mut punching, if !punched => punched = true,
+                        Some(from) = heard.learned.recv() => {
+                            if tx.send((idx, from)).await.is_err() {
+                                return;
+                            }
+                        }
+                        else => return,
+                    }
+                }
+            });
+            aux.push((ep, raw));
+        }
+        debug!(
+            round = host.round,
+            aux = aux.len(),
+            "punching from auxiliary sockets"
+        );
+    }
+    drop(aux_tx);
+    let mut aux_heard_any = false;
     let deadline = tokio::time::sleep(CONNECT_TIMEOUT);
     tokio::pin!(deadline);
     loop {
@@ -308,11 +351,22 @@ async fn connect(
             // 原候选都已失败也继续等打洞包，不能因某个地址立即报错就取消其他尝试。
             addr = shots.next(&mut listening.learned) => {
                 debug!(%addr, "trying the observed direct peer port");
-                attempts.spawn(dial(addr));
+                attempts.spawn(dial(endpoint, None, addr));
+            }
+            Some((idx, from)) = aux_heard.recv() => {
+                aux_heard_any = true;
+                let ep: &Endpoint = &aux[idx].0;
+                debug!(%from, idx, "trying the direct peer from an auxiliary socket");
+                attempts.spawn(dial(ep, Some(idx), from));
             }
             Some(done) = attempts.join_next() => match done {
-                Ok(Ok(conn)) => return Ok(conn),
-                Ok(Err(e)) => {
+                Ok((None, Ok(conn))) => return Ok((conn, None)),
+                Ok((Some(idx), Ok(conn))) => {
+                    let (ep, raw) = aux.swap_remove(idx);
+                    crate::udp::enlarge_buffers(&raw);
+                    return Ok((conn, Some(ep)));
+                }
+                Ok((_, Err(e))) => {
                     handshake |= matches!(e.downcast_ref::<quinn::ConnectionError>(),
                         Some(quinn::ConnectionError::TransportError(_) | quinn::ConnectionError::ConnectionClosed(_)
                             | quinn::ConnectionError::ApplicationClosed(_) | quinn::ConnectionError::VersionMismatch));
@@ -320,7 +374,7 @@ async fn connect(
                 }
                 Err(e) => debug!("direct candidate task failed: {e}"),
             },
-            _ = &mut deadline => return Err(if handshake || listening.heard() {
+            _ = &mut deadline => return Err(if handshake || aux_heard_any || listening.heard() {
                 PathState::HandshakeFailed
             } else {
                 PathState::PunchFailed
@@ -466,7 +520,7 @@ mod tests {
         };
         // 被控端拿到的控制端端口也过期了。必须能从控制端回打的同一 socket 学到真实端口。
         let mut host_listener = sender.listen_with(offer.punch.unwrap(), &advertised);
-        let mut shots = sender.shots(&advertised, Some(token));
+        let mut shots = sender.shots(&advertised, Some(token), Vec::new());
         let dial = connect(
             &controller,
             &cert,
@@ -487,7 +541,7 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(dial, accept) })
                 .await
                 .expect("the learned port was not tried");
-        assert_eq!(canonical(conn.unwrap().remote_address()), actual);
+        assert_eq!(canonical(conn.unwrap().0.remote_address()), actual);
         assert_eq!(tls::peer_fingerprint(&peer), Some(cert.fingerprint));
     }
 }

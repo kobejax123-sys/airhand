@@ -24,7 +24,9 @@ use tracing::{debug, info, warn};
 
 use super::select::{PROBE_EVERY, Selector, Switch};
 use super::tls::{self, Cert};
-use super::{Punch, Via, candidates, usable};
+use super::{
+    AUX_HOST_SOCKETS, Punch, Via, aux_punch, bind_aux, candidates, primary_public_v4, usable,
+};
 use crate::clock::now_us;
 use crate::host::{Acks, Outbox, Request};
 use crate::lanes::{Feed, accept_direct, open_lane};
@@ -37,10 +39,17 @@ const MAX_ARRIVING: usize = 8;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// 收到控制端的回答之后最多等它连过来这么久；连过来的连接最多等它的回答这么久（回答和连接谁先到都可能）
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+/// 第 1、2 轮等控制端连过来的时间，之后按 [`CONNECT_TIMEOUT`]。第 1 轮只有常规打洞，正常的 NAT 一秒内就通，
+/// 打不通尽快进入第 2 轮的扫端口和辅助 socket；第 2 轮扫端口两遍约 3.4 秒，辅助 socket 打洞约 3 秒
+const ROUND_TIMEOUT: [Duration; 2] = [Duration::from_millis(1500), Duration::from_millis(4500)];
 /// 直连断了之后过这么久再来一轮
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
-/// 打不通（例如对称 NAT）：再试几次，间隔越来越长，之后这个会话不再试
-const RETRY_AFTER_FAILURE: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(30)];
+/// 打不通（例如对称 NAT）：尽快进入第 2、3 轮扫端口（见 [`super::spray_targets`]），20 秒后再试最后一轮，之后这个会话不再试
+const RETRY_AFTER_FAILURE: [Duration; 3] = [
+    Duration::from_millis(150),
+    Duration::from_millis(300),
+    Duration::from_secs(20),
+];
 
 #[derive(Default)]
 struct HubState {
@@ -221,7 +230,7 @@ pub(crate) async fn run(mut s: Session) {
         let conn = establish(&mut s, round, token).await;
         drop(offering);
         let used = match conn {
-            Ok((conn, first)) => {
+            Ok((conn, first, _aux)) => {
                 info!(
                     session_id = s.session_id,
                     peer = %conn.remote_address(),
@@ -272,7 +281,7 @@ async fn establish(
     s: &mut Session,
     round: u32,
     token: [u8; 16],
-) -> Result<(Connection, RecvStream), PathState> {
+) -> Result<(Connection, RecvStream, Option<Endpoint>), PathState> {
     let answer = tokio::time::timeout(ANSWER_TIMEOUT, async {
         loop {
             let a = s.answers.recv().await?;
@@ -293,10 +302,55 @@ async fn establish(
     }
     debug!(session_id = s.session_id, ?addrs, "punching");
     let mut listening = hub.punch.listen_with(token, &addrs);
-    let mut shots = hub.punch.shots(&addrs, answer.punch);
-    let pick = chosen(&mut arrived);
+    let mut shots = hub
+        .punch
+        .shots(&addrs, answer.punch, super::spray_targets(&addrs, round));
+    // 第 2 轮起另开一批 socket 往控制端打洞：对称 NAT 给每个 socket 分一个不同的端口，
+    // 控制端扫端口扫中其中一个时会从那里连过来，在这个 socket 上直接接受（只认控制端的证书）
+    let mut aux = Vec::new();
+    let mut aux_tasks = JoinSet::new();
+    let (aux_tx, mut aux_arrived) = mpsc::channel(AUX_HOST_SOCKETS);
+    if round >= 2
+        && let Some(target) = primary_public_v4(&addrs)
+        && let Ok(server) = tls::server_config(&hub.cert)
+    {
+        for idx in 0..AUX_HOST_SOCKETS {
+            let Ok((ep, p, raw)) = bind_aux(target, Some(server.clone())) else {
+                break;
+            };
+            let peer = answer.punch;
+            aux_tasks.spawn(async move { aux_punch(&p, target, peer, idx).await });
+            let (tx, accepting, expected) = (aux_tx.clone(), ep.clone(), answer.cert);
+            aux_tasks.spawn(async move {
+                while let Some(incoming) = accepting.accept().await {
+                    let Ok(connecting) = incoming.accept() else {
+                        continue;
+                    };
+                    if let Ok(conn) = connecting.await
+                        && tls::peer_fingerprint(&conn) == Some(expected)
+                        && tx.send((conn, idx)).await.is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+            aux.push((ep, raw));
+        }
+        debug!(
+            session_id = s.session_id,
+            round,
+            aux = aux.len(),
+            "punching from auxiliary sockets"
+        );
+    }
+    drop(aux_tx);
+    let pick = chosen(&mut arrived, &mut aux_arrived);
     tokio::pin!(pick);
-    let result = tokio::time::timeout(CONNECT_TIMEOUT, async {
+    let wait = ROUND_TIMEOUT
+        .get(round as usize - 1)
+        .copied()
+        .unwrap_or(CONNECT_TIMEOUT);
+    let result = tokio::time::timeout(wait, async {
         loop {
             tokio::select! {
                 addr = shots.next(&mut listening.learned) => debug!(%addr, "punching the observed controller port"),
@@ -304,6 +358,14 @@ async fn establish(
             }
         }
     }).await.ok().flatten();
+    let result = result.map(|(conn, first, idx)| {
+        let ep = idx.map(|i| {
+            let (ep, raw) = aux.swap_remove(i);
+            crate::udp::enlarge_buffers(&raw);
+            ep
+        });
+        (conn, first, ep)
+    });
     result.ok_or_else(|| {
         if listening.heard() {
             PathState::HandshakeFailed
@@ -319,20 +381,29 @@ async fn establish(
 /// 它用它那边先连上的那条，马上在上面开控制通道，其余的关掉；这边要是也拿先连上的那条，两边的"先"不一定是同一条：
 /// 这边用着它已经关掉的那条，它用着这边不要的那条，直连通了却用不上。所以这边等的是第一条开了流的连接。
 /// 其余的连接随之丢掉（关掉）。`arrived` 没有连接要来了时返回 `None`
-async fn chosen(arrived: &mut mpsc::Receiver<Connection>) -> Option<(Connection, RecvStream)> {
+async fn chosen(
+    arrived: &mut mpsc::Receiver<Connection>,
+    aux_arrived: &mut mpsc::Receiver<(Connection, usize)>,
+) -> Option<(Connection, RecvStream, Option<usize>)> {
     let mut opened = JoinSet::new();
     loop {
         tokio::select! {
             Some(conn) = arrived.recv() => {
                 opened.spawn(async move {
                     let first = conn.accept_uni().await;
-                    (conn, first)
+                    (conn, first, None)
+                });
+            }
+            Some((conn, idx)) = aux_arrived.recv() => {
+                opened.spawn(async move {
+                    let first = conn.accept_uni().await;
+                    (conn, first, Some(idx))
                 });
             }
             // 只匹配 `Some(_)`：没被选中、被关掉的连接不能让这个分支在这一轮 select 里停用（见 lanes 的 Router::run）
             Some(r) = opened.join_next() => {
-                if let Ok((conn, Ok(first))) = r {
-                    return Some((conn, first));
+                if let Ok((conn, Ok(first), idx)) = r {
+                    return Some((conn, first, idx));
                 }
             }
             else => return None,
@@ -478,6 +549,7 @@ mod tests {
             tx.send(first).await.unwrap();
             tx.send(second).await.unwrap();
         });
+        let (_, mut no_aux) = mpsc::channel(1);
         let controller = async {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let mut lane = picked.open_uni().await.unwrap();
@@ -485,10 +557,10 @@ mod tests {
             lane
         };
         let (got, _lane) = tokio::join!(
-            tokio::time::timeout(Duration::from_secs(5), chosen(&mut arrived)),
+            tokio::time::timeout(Duration::from_secs(5), chosen(&mut arrived, &mut no_aux)),
             controller
         );
-        let (conn, mut stream) = got.unwrap().unwrap();
+        let (conn, mut stream, _) = got.unwrap().unwrap();
         assert_eq!(conn.stable_id(), want);
         let mut b = [0u8; 4];
         stream.read_exact(&mut b).await.unwrap();
@@ -500,6 +572,7 @@ mod tests {
     async fn no_connection_no_choice() {
         let (tx, mut arrived) = mpsc::channel::<Connection>(1);
         drop(tx);
-        assert!(chosen(&mut arrived).await.is_none());
+        let (_, mut no_aux) = mpsc::channel(1);
+        assert!(chosen(&mut arrived, &mut no_aux).await.is_none());
     }
 }

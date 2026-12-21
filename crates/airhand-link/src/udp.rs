@@ -43,6 +43,13 @@ pub fn bind(addr: SocketAddr, dual: bool) -> io::Result<UdpSocket> {
     Ok(s.into())
 }
 
+/// 给已经绑定的 socket 调大收发缓冲区（同 [`bind`]）
+pub fn enlarge_buffers(s: &UdpSocket) {
+    let s = socket2::SockRef::from(s);
+    enlarge(|n| s.set_recv_buffer_size(n));
+    enlarge(|n| s.set_send_buffer_size(n));
+}
+
 /// 从 [`BUFFER`] 开始试，设不上就减半
 fn enlarge(set: impl Fn(usize) -> io::Result<()>) {
     let mut n = BUFFER;

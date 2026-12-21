@@ -25,6 +25,7 @@ mod socket;
 pub(crate) mod tls;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
 
 use airhand_proto::session::MAX_DIRECT_ADDRS;
 use quinn::{Connection, Endpoint};
@@ -33,7 +34,7 @@ pub use crate::lanes::Via;
 pub use crate::paths::Paths;
 pub use host::{DirectHub, HostLink};
 pub use socket::Punch;
-pub(crate) use socket::bind;
+pub(crate) use socket::{bind, bind_aux};
 
 /// 问路由用的公网地址（[`route_ip`]：UDP 的 connect 不发包，哪个公网地址都行）
 const PUBLIC_V4: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53);
@@ -77,6 +78,122 @@ pub(crate) async fn candidates(
     out.truncate(MAX_DIRECT_ADDRS);
     interfaces::add(&mut out, local, round).await;
     (out, families)
+}
+
+/// 第 2 轮起额外开的打洞 socket：每个打 [`AUX_PUNCHES`] 次洞、间隔 [`AUX_PUNCH_EVERY`]；
+/// 按序号每 [`AUX_BATCH`] 个错开 [`AUX_BATCH_EVERY`]，上百个 socket 不在同一刻群发，免得路由器丢包或限流
+pub(crate) const AUX_CTRL_SOCKETS: usize = 160;
+pub(crate) const AUX_HOST_SOCKETS: usize = 96;
+const AUX_PUNCHES: usize = 5;
+const AUX_PUNCH_EVERY: Duration = Duration::from_millis(600);
+const AUX_BATCH: usize = 24;
+const AUX_BATCH_EVERY: Duration = Duration::from_millis(25);
+
+/// 第 `idx` 个辅助 socket 往 `target` 打洞（见 [`AUX_PUNCHES`]）
+pub(crate) async fn aux_punch(
+    punch: &Punch,
+    target: SocketAddr,
+    token: Option<[u8; 16]>,
+    idx: usize,
+) {
+    tokio::time::sleep(AUX_BATCH_EVERY * (idx / AUX_BATCH) as u32).await;
+    let mut tick = tokio::time::interval(AUX_PUNCH_EVERY);
+    for _ in 0..AUX_PUNCHES {
+        tick.tick().await;
+        punch.send(target, token);
+    }
+}
+
+/// 第 2 轮起向对端公网 IPv4 扫描的端口数：第 2 轮 1024 个，第 3 轮起 1536 个
+const SPRAY_PORTS_ROUND_2: usize = 1024;
+const SPRAY_PORTS_ROUND_3: usize = 1536;
+
+/// 候选列表里第一个非私网、非链路本地的 IPv4 地址（通常是中转观察到的对端公网地址）
+pub(crate) fn primary_public_v4(addrs: &[SocketAddr]) -> Option<SocketAddr> {
+    addrs.iter().copied().find(|a| match a.ip() {
+        IpAddr::V4(v4) => {
+            !v4.is_private()
+                && !v4.is_loopback()
+                && !v4.is_link_local()
+                && usable_ip(IpAddr::V4(v4))
+        }
+        IpAddr::V6(_) => false,
+    })
+}
+
+/// 第 2 轮起的端口扫描目标：对端 NAT 给直连分的端口和中转看到的不同（对称 NAT）时，
+/// 猜它附近的端口，对方的打洞包一旦打进来，就由 [`Punch`] 学到真实端口
+pub(crate) fn spray_targets(addrs: &[SocketAddr], round: u32) -> Vec<SocketAddr> {
+    if round < 2 {
+        return Vec::new();
+    }
+    let count = if round >= 3 {
+        SPRAY_PORTS_ROUND_3
+    } else {
+        SPRAY_PORTS_ROUND_2
+    };
+    primary_public_v4(addrs)
+        .map(|a| {
+            spray_ports(a.port(), round, count)
+                .into_iter()
+                .map(|p| SocketAddr::new(a.ip(), p))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 先扫 `base` 前后各 16 个端口，再在 `±4096` 内随机，最后撒向全端口段；随机序列随轮次变化
+fn spray_ports(base: u16, round: u32, count: usize) -> Vec<u16> {
+    let mut ports = Vec::with_capacity(count);
+    let mut seen = [0u64; 1024];
+    let mut push = |ports: &mut Vec<u16>, p: u16| {
+        if p < 1024 || p == base || ports.len() >= count {
+            return;
+        }
+        let word = (p >> 6) as usize;
+        let bit = 1u64 << (p & 63);
+        if seen[word] & bit == 0 {
+            seen[word] |= bit;
+            ports.push(p);
+        }
+    };
+
+    for d in 1u16..=16 {
+        if let Some(p) = base.checked_add(d) {
+            push(&mut ports, p);
+        }
+        if let Some(p) = base.checked_sub(d) {
+            push(&mut ports, p);
+        }
+    }
+
+    let mut state = ((u64::from(base) << 32) | u64::from(round)) ^ 0x9E37_79B9_7F4A_7C15;
+    let mut next_u32 = || -> u32 {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ (z >> 31)) as u32
+    };
+
+    let band_target = (count * 5 / 8).max(ports.len());
+    let mut guard = 0;
+    while ports.len() < band_target && guard < count * 8 {
+        guard += 1;
+        let offset = (next_u32() % 8192) as i32 - 4096;
+        let cand = i32::from(base) + offset;
+        if (1024..=65535).contains(&cand) {
+            push(&mut ports, cand as u16);
+        }
+    }
+
+    while ports.len() < count && guard < count * 16 {
+        guard += 1;
+        let p = 1024 + (next_u32() % (65535 - 1024 + 1)) as u16;
+        push(&mut ports, p);
+    }
+
+    ports
 }
 
 /// 往 `to` 去时本机用哪个地址：UDP 的 connect 不发包，只是选好路由。没有路由、只有链路本地地址时为 `None`
@@ -135,5 +252,42 @@ mod tests {
         assert_eq!(canonical(mapped), "203.0.113.9:5000".parse().unwrap());
         let v6: SocketAddr = "[2001:db8::1]:5000".parse().unwrap();
         assert_eq!(canonical(v6), v6);
+    }
+
+    #[test]
+    fn primary_public_v4_skips_private_and_link_local() {
+        let addrs: Vec<SocketAddr> = vec![
+            "192.168.1.2:5000".parse().unwrap(),
+            "169.254.1.2:5000".parse().unwrap(),
+            "[2001:db8::1]:5000".parse().unwrap(),
+            "183.253.42.80:29355".parse().unwrap(),
+        ];
+        assert_eq!(
+            primary_public_v4(&addrs),
+            Some("183.253.42.80:29355".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn spray_ports_prioritizes_nearby_and_rotates_by_round() {
+        let r2 = spray_ports(29355, 2, 128);
+        let r3 = spray_ports(29355, 3, 128);
+        assert_eq!(r2.len(), 128);
+        assert!(r2.contains(&29356));
+        assert!(r2.contains(&29354));
+        assert!(!r2.contains(&29355));
+        assert!(r2.iter().all(|&p| p >= 1024));
+        assert_ne!(r2[40..], r3[40..]);
+    }
+
+    #[test]
+    fn spray_targets_scale_up_on_round_3() {
+        let addrs: Vec<SocketAddr> = vec![
+            "192.168.1.2:5000".parse().unwrap(),
+            "183.253.42.80:29355".parse().unwrap(),
+        ];
+        assert!(spray_targets(&addrs, 1).is_empty());
+        assert_eq!(spray_targets(&addrs, 2).len(), SPRAY_PORTS_ROUND_2);
+        assert_eq!(spray_targets(&addrs, 3).len(), SPRAY_PORTS_ROUND_3);
     }
 }

@@ -20,11 +20,14 @@ use tokio::sync::mpsc;
 const PUNCH: [u8; 4] = [0, b'a', b'h', b'p'];
 type Token = [u8; 16];
 const TAGGED_LEN: usize = PUNCH.len() + size_of::<Token>();
-/// 每轮至多额外尝试两个实际收到打洞包的端口，不猜端口。
-const MAX_LEARNED: usize = 2;
+/// 每轮至多额外尝试这么多个实际收到打洞包的端口（被控端的辅助 socket 打进来的也靠它学到）
+const MAX_LEARNED: usize = 8;
+/// 扫端口每 40 ms 发 24 个，小批量发出以免突发丢包或触发 UDP 限流
+const SPRAY_EVERY: Duration = Duration::from_millis(40);
+const SPRAY_BATCH: usize = 24;
 
-/// 标记经加密控制通道交给对方，但会明文出现在 UDP 包里。只接受对方已公告的 IP，
-/// 不让重放把 QUIC 握手引向任意地址；连接仍须通过证书指纹校验。
+/// 标记经加密控制通道交给对方，但会明文出现在 UDP 包里。不限来源 IP：运营商级 NAT 可能从别的出口 IP 发出打洞包。
+/// 重放的标记最多让本端向别处发起几次握手（[`MAX_LEARNED`]），连接仍须通过证书指纹校验。
 #[derive(Debug)]
 struct Listener {
     known: Vec<SocketAddr>,
@@ -36,7 +39,7 @@ struct Listener {
 impl Listener {
     fn observe(&mut self, from: SocketAddr) {
         let from = super::canonical(from);
-        if from.port() == 0 || !self.known.iter().any(|a| a.ip() == from.ip()) {
+        if from.port() == 0 {
             return;
         }
         // 即使端口没变，也是区分“没收到打洞包”和“QUIC 握手失败”的证据。
@@ -183,15 +186,26 @@ impl Punch {
         }
     }
 
-    pub(super) fn shots(&self, addrs: &[SocketAddr], token: Option<Token>) -> Shots<'_> {
+    /// `spray`：额外扫描的端口（见 [`super::spray_targets`]），整个列表发两遍
+    pub(super) fn shots(
+        &self,
+        addrs: &[SocketAddr],
+        token: Option<Token>,
+        spray: Vec<SocketAddr>,
+    ) -> Shots<'_> {
         let mut tick = tokio::time::interval(Duration::from_millis(100));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut spray_tick = tokio::time::interval(SPRAY_EVERY);
+        spray_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         Shots {
             socket: self,
             addrs: addrs.to_vec(),
             token,
             tick,
             left: 30,
+            spray_left: spray.len() * 2,
+            spray,
+            spray_tick,
         }
     }
 
@@ -237,6 +251,9 @@ pub(super) struct Shots<'a> {
     token: Option<Token>,
     tick: tokio::time::Interval,
     left: u8,
+    spray: Vec<SocketAddr>,
+    spray_tick: tokio::time::Interval,
+    spray_left: usize,
 }
 
 impl Shots<'_> {
@@ -247,6 +264,14 @@ impl Shots<'_> {
                     self.left -= 1;
                     for &addr in &self.addrs {
                         self.socket.send(addr, self.token);
+                    }
+                }
+                _ = self.spray_tick.tick(), if self.spray_left > 0 => {
+                    for _ in 0..SPRAY_BATCH.min(self.spray_left) {
+                        // 从头发起：先发离中转所见端口最近的
+                        let to = self.spray[(self.spray.len() * 2 - self.spray_left) % self.spray.len()];
+                        self.spray_left -= 1;
+                        self.socket.send(to, self.token);
                     }
                 }
                 Some(addr) = learned.recv() => {
@@ -263,18 +288,27 @@ impl Shots<'_> {
 /// [`bind`] 的结果：交给 quinn 的 socket、打洞用的句柄、quinn 的运行时
 pub(crate) type Bound = (Arc<dyn AsyncUdpSocket>, Punch, Arc<dyn Runtime>);
 
-/// 绑定一个给 quinn 用、也能打洞的 UDP socket：双栈的；开不了双栈时按 `peer`（要连的服务器）的地址族开
+/// 绑定一个给 quinn 用、也能打洞的 UDP socket：中转走 IPv6 或本机有公网 IPv6 时开双栈，
+/// 开不了双栈或纯 IPv4 环境按 `peer`（要连的服务器）的地址族开
 pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
     let runtime =
         quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
-    let socket = crate::udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true).or_else(|_| {
-        let any: SocketAddr = if peer.is_ipv6() {
-            (Ipv6Addr::UNSPECIFIED, 0).into()
-        } else {
-            (Ipv4Addr::UNSPECIFIED, 0).into()
-        };
-        crate::udp::bind(any, false)
-    })?;
+    let any: SocketAddr = if peer.is_ipv6() {
+        (Ipv6Addr::UNSPECIFIED, 0).into()
+    } else {
+        (Ipv4Addr::UNSPECIFIED, 0).into()
+    };
+    // Windows 等系统的状态追踪会拦下双栈 socket 经 ::ffff: 映射地址收发的 IPv4 打洞包，纯 IPv4 环境直接绑 IPv4
+    let socket = if peer.is_ipv6() || has_global_ipv6() {
+        crate::udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true)
+            .or_else(|_| crate::udp::bind(any, false))?
+    } else {
+        crate::udp::bind(any, false)?
+    };
+    wrap(socket, runtime)
+}
+
+fn wrap(socket: std::net::UdpSocket, runtime: Arc<dyn Runtime>) -> io::Result<Bound> {
     let socket = Arc::new(PunchSocket {
         inner: runtime.wrap_udp_socket(socket)?,
         listeners: Mutex::default(),
@@ -285,12 +319,52 @@ pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
     Ok((socket.clone(), Punch(socket), runtime))
 }
 
+/// 第 2 轮起额外开的打洞 socket：按 `peer` 的地址族单栈绑定，用系统默认的缓冲区（一次开上百个），
+/// 胜出后再用 [`crate::udp::enlarge_buffers`] 调大。返回它的 endpoint、打洞句柄和原始 socket 的副本
+pub(crate) fn bind_aux(
+    peer: SocketAddr,
+    server: Option<quinn::ServerConfig>,
+) -> io::Result<(quinn::Endpoint, Punch, std::net::UdpSocket)> {
+    let runtime =
+        quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
+    let any: SocketAddr = if peer.is_ipv6() {
+        (Ipv6Addr::UNSPECIFIED, 0).into()
+    } else {
+        (Ipv4Addr::UNSPECIFIED, 0).into()
+    };
+    let socket = std::net::UdpSocket::bind(any)?;
+    let raw = socket.try_clone()?;
+    let (socket, punch, runtime) = wrap(socket, runtime)?;
+    let endpoint = quinn::Endpoint::new_with_abstract_socket(
+        quinn::EndpointConfig::default(),
+        server,
+        socket,
+        runtime,
+    )?;
+    Ok((endpoint, punch, raw))
+}
+
+/// 本机是否有可用的公网 IPv6 地址（2000::/3）
+fn has_global_ipv6() -> bool {
+    if_addrs::get_if_addrs().is_ok_and(|ifs| {
+        ifs.into_iter().any(|i| {
+            i.is_oper_up()
+                && matches!(
+                    i.ip().to_canonical(),
+                    std::net::IpAddr::V6(v6)
+                        if super::usable_ip(std::net::IpAddr::V6(v6))
+                            && (v6.segments()[0] & 0xe000) == 0x2000
+                )
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn only_this_rounds_tag_and_offered_ips_can_add_bounded_candidates() {
+    async fn only_this_rounds_tag_can_add_bounded_candidates() {
         let addr = |port| SocketAddr::from(([192, 0, 2, 1], port));
         let (_, punch, _) = bind(addr(5000)).unwrap();
         let expired = punch.listen(&[addr(5000)]).token;
@@ -315,11 +389,14 @@ mod tests {
         inspect(addr(5001), &PUNCH);
         inspect(addr(5001), &[0; TAGGED_LEN]);
         inspect(addr(0), &valid);
-        inspect("192.0.2.2:5001".parse().unwrap(), &valid);
         assert!(!round.heard());
         inspect(addr(5000), &valid);
         assert!(round.heard());
         assert!(round.learned.is_empty());
+        // 运营商级 NAT 换了出口 IP：别的 IP 来的也学
+        let other: SocketAddr = "192.0.2.2:5001".parse().unwrap();
+        inspect(other, &valid);
+        assert_eq!(round.learned.try_recv().unwrap(), other);
 
         // 合并的 UDP 数据报要逐包检查。映射地址和 IPv4 的同一端口只算一个。
         inspect(
@@ -327,10 +404,12 @@ mod tests {
             &[packet(expired), valid.clone()].concat(),
         );
         assert_eq!(round.learned.try_recv().unwrap(), addr(5001));
-        for port in 5001..5010 {
+        for port in 5001..5020 {
             inspect(addr(port), &valid);
         }
-        assert_eq!(round.learned.try_recv().unwrap(), addr(5002));
+        for port in 5002..5000 + MAX_LEARNED as u16 {
+            assert_eq!(round.learned.try_recv().unwrap(), addr(port));
+        }
         assert!(round.learned.is_empty());
     }
 }
