@@ -46,14 +46,14 @@
 ;   防窥撤下的显示器放回去。模板自己的确认页上加不了勾选框（它的 un.ConfirmShow 画了"删除应用程序数据"），
 ;   这个文件又在模板声明页面之前引入，所以这一页排在确认页前面。
 ;
-; 虚拟 USB 设备的驱动 usbip-win2（它自己的安装程序，打包前由 scripts/fetch-usbip-win2.mjs 下载到 windows/usbip/，见那里的 README.md）：
+; 虚拟 USB 设备的驱动 usbip-win2（不打进安装包：用户选择安装时从 GitHub Releases 下载它的安装程序，见那里的 README.md）：
 ; 控制端的键鼠、手柄和麦克风共用它；没装时键鼠走 SendInput。两种安装方式都能用（装好之后不要管理员权限）：
 ; * 这台电脑没装、是 x64 的 Windows 10 1903 以上：交互安装时问一次（不记住答案：当时没装的话，重新运行安装程序还会问，
 ;   这就是以后再装的办法）。静默、被动安装（自动更新）不问不装，命令行里有 /USBIP 就不问直接装；
-; * 装的时候解压到临时目录，很安静地运行它（只装驱动和命令行工具，不重启）。它要管理员权限：安装程序没有提升权限时
-;   （普通账户仅为我安装）它自己弹出 UAC 确认。在启动服务、托盘之前装，被控端一开始就看得到；
+; * 下载（约 25 MB，要联网）到临时目录后很安静地运行它（只装驱动和命令行工具，不重启）。它要管理员权限：
+;   安装程序没有提升权限时（普通账户仅为我安装）它自己弹出 UAC 确认。在启动服务、托盘之前装，被控端一开始就看得到；
 ; * 已经装了（不管是谁装的、哪个版本）不动它；卸载 Airhand 时也不动：它是单独的程序，在“设置 → 应用”里卸载；
-; * 打包时没有它的安装程序（本机构建时下载不了）：安装包不带它，也不问。
+; * 下载失败：提示用户，以后重新运行安装程序再试，或自己去 Releases 下载。
 ;
 ; 这个文件在模板的大部分定义之前引入：模板的 ${UNINSTKEY} 这些还没定义、语言还没加载，$MultiUser.InstallMode 也还没声明。
 ; 所以这里的函数用不了它们（插在安装、卸载步骤里的 NSIS_HOOK_* 宏展开得晚，可以用），LangString 直接用语言 ID
@@ -73,13 +73,9 @@
 !include nsDialogs.nsh
 !include WinVer.nsh
 
-; usbip-win2 的安装程序（见文件开头）：下载好了才带上。usbip-win2.nsh 里是它的版本 AIRHAND_USBIP_VERSION
-!if /FileExists "${__FILEDIR__}\usbip\usbip-win2-setup.exe"
-  !if /FileExists "${__FILEDIR__}\usbip\usbip-win2.nsh"
-    !include "${__FILEDIR__}\usbip\usbip-win2.nsh"
-    !define AIRHAND_USBIP_SETUP "${__FILEDIR__}\usbip\usbip-win2-setup.exe"
-  !endif
-!endif
+; usbip-win2 的版本（见文件开头）：安装时按它拼 GitHub Releases 的下载地址，不在构建机上下载。
+; 升级时改这里，并核对新版本的 SHA-256 和签名（步骤见 windows/usbip/README.md）
+!define AIRHAND_USBIP_VERSION "0.9.8.1"
 ; usbip-win2 的卸载信息（它的 Inno Setup 安装程序的 AppId）：有就是装了
 !define AIRHAND_USBIP_UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\{199505b0-b93d-4521-a8c7-897818e0205a}_is1"
 
@@ -134,8 +130,8 @@ LangString AirhandVddRemove 2052 "同时删除虚拟显示器驱动"
 LangString AirhandVddRemove 1033 "Also remove the virtual display driver"
 
 ; 虚拟 USB 设备的驱动 usbip-win2（见文件开头）
-LangString AirhandAskUsbip 2052 "要安装虚拟 USB 设备驱动 usbip-win2 吗？$\r$\n$\r$\n装上后，Windows 会把远程键鼠识别为 USB 键盘和鼠标。不装也能用普通的远程键鼠输入。$\r$\n$\r$\n这台电脑要接收远程手柄、麦克风和摄像头，或把远程画面输出给本机 OBS 等软件，需要这个驱动。$\r$\n$\r$\nusbip-win2 是免费的开源 USB/IP 驱动（BSD 许可，有微软的签名），随安装包带着，作为单独的程序装上，以后可以在$\"设置 → 应用$\"里卸载。安装时这台电脑的 USB 设备（键盘、鼠标等）会断开一两秒再恢复；usbip-win2 建议装好后重新启动一次电脑。$\r$\n$\r$\n现在不装的话，以后重新运行 Airhand 的安装程序会再问。"
-LangString AirhandAskUsbip 1033 "Install the virtual USB device driver usbip-win2?$\r$\n$\r$\nWith it, Windows sees the remote keyboard and mouse as USB devices. Ordinary remote keyboard and mouse input also works without it.$\r$\n$\r$\nThis computer needs the driver to receive remote gamepads, microphones and cameras, or to make the remote screen available to local apps such as OBS.$\r$\n$\r$\nusbip-win2 is a free, open-source USB/IP driver (BSD license, signed by Microsoft). It's shipped with this installer and installed as a separate program, which you can remove under Settings → Apps. While it installs, this computer's USB devices (keyboard, mouse…) disconnect for a second or two; usbip-win2 recommends restarting the computer afterwards.$\r$\n$\r$\nIf you skip it now, running the Airhand installer again asks again."
+LangString AirhandAskUsbip 2052 "要安装虚拟 USB 设备驱动 usbip-win2 吗？$\r$\n$\r$\n装上后，Windows 会把远程键鼠识别为 USB 键盘和鼠标。不装也能用普通的远程键鼠输入。$\r$\n$\r$\n这台电脑要接收远程手柄、麦克风和摄像头，或把远程画面输出给本机 OBS 等软件，需要这个驱动。$\r$\n$\r$\nusbip-win2 是免费的开源 USB/IP 驱动（BSD 许可，有微软的签名），安装包不带它，装的时候从 GitHub 下载（约 25 MB，要联网），作为单独的程序装上，以后可以在$\"设置 → 应用$\"里卸载。安装时这台电脑的 USB 设备（键盘、鼠标等）会断开一两秒再恢复；usbip-win2 建议装好后重新启动一次电脑。$\r$\n$\r$\n现在不装的话，以后重新运行 Airhand 的安装程序会再问。"
+LangString AirhandAskUsbip 1033 "Install the virtual USB device driver usbip-win2?$\r$\n$\r$\nWith it, Windows sees the remote keyboard and mouse as USB devices. Ordinary remote keyboard and mouse input also works without it.$\r$\n$\r$\nThis computer needs the driver to receive remote gamepads, microphones and cameras, or to make the remote screen available to local apps such as OBS.$\r$\n$\r$\nusbip-win2 is a free, open-source USB/IP driver (BSD license, signed by Microsoft). It's not shipped with this installer: the installer downloads it from GitHub (about 25 MB, needs internet) and installs it as a separate program, which you can remove under Settings → Apps. While it installs, this computer's USB devices (keyboard, mouse…) disconnect for a second or two; usbip-win2 recommends restarting the computer afterwards.$\r$\n$\r$\nIf you skip it now, running the Airhand installer again asks again."
 LangString AirhandUsbipNeedsAdmin 2052 "安装它需要管理员权限：Windows 会请你确认（普通账户要输入管理员密码）。"
 LangString AirhandUsbipNeedsAdmin 1033 "Installing it needs administrator rights: Windows will ask you to confirm (other accounts need an administrator password)."
 LangString AirhandUsbipFailed 2052 "没能安装 usbip-win2（$0），这台电脑暂时不能使用虚拟 USB 手柄、麦克风和摄像头。$\r$\n$\r$\n以后可以重新运行 Airhand 的安装程序再装，或者从 github.com/vadimgrn/usbip-win2/releases 下载安装。"
@@ -472,14 +468,19 @@ FunctionEnd
         airhand_usbip_asked:
       ${EndIf}
       ${If} $1 == 1
-        DetailPrint "Installing usbip-win2 ${AIRHAND_USBIP_VERSION} (the virtual USB device driver)…"
+        DetailPrint "Downloading usbip-win2 ${AIRHAND_USBIP_VERSION} (the virtual USB device driver)…"
         InitPluginsDir
-        File "/oname=$PLUGINSDIR\usbip-win2-setup.exe" "${AIRHAND_USBIP_SETUP}"
-        ; 只装驱动和命令行工具（main、client），不装图形界面、SDK、调试符号；不重启。要重启时它也返回 0
-        ClearErrors
-        ExecWait '"$PLUGINSDIR\usbip-win2-setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /COMPONENTS=main,client' $0
-        ${If} ${Errors}
-          StrCpy $0 "can't run it"
+        NSISdl::download "https://github.com/vadimgrn/usbip-win2/releases/download/v.${AIRHAND_USBIP_VERSION}/USBip-${AIRHAND_USBIP_VERSION}-x64.exe" "$PLUGINSDIR\usbip-win2-setup.exe"
+        Pop $2
+        ${If} $2 == "success"
+          ; 只装驱动和命令行工具（main、client），不装图形界面、SDK、调试符号；不重启。要重启时它也返回 0
+          ClearErrors
+          ExecWait '"$PLUGINSDIR\usbip-win2-setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /COMPONENTS=main,client' $0
+          ${If} ${Errors}
+            StrCpy $0 "can't run it"
+          ${EndIf}
+        ${Else}
+          StrCpy $0 "download failed ($2)"
         ${EndIf}
         Delete "$PLUGINSDIR\usbip-win2-setup.exe"
         ${If} $0 == 0
