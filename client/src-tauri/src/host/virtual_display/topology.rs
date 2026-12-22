@@ -44,6 +44,15 @@ fn query(flags: QUERY_DISPLAY_CONFIG_FLAGS) -> Result<Config> {
         unsafe { GetDisplayConfigBufferSizes(flags, &mut np, &mut nm) }
             .ok()
             .context("GetDisplayConfigBufferSizes")?;
+        if np == 0 {
+            return Ok(Config {
+                paths: Vec::new(),
+                modes: Vec::new(),
+            });
+        }
+        // 未启用的路径可能没有模式，补屏仍需知道它们是否连接。给查询留一个槽位，按实际返回数截断。
+        let sizes = (np, nm);
+        nm = nm.max(1);
         let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
         let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
         let r = unsafe {
@@ -59,7 +68,9 @@ fn query(flags: QUERY_DISPLAY_CONFIG_FLAGS) -> Result<Config> {
         if r == ERROR_INSUFFICIENT_BUFFER {
             continue;
         }
-        r.ok().context("QueryDisplayConfig")?;
+        r.ok().with_context(|| {
+            format!("QueryDisplayConfig (paths={}, modes={})", sizes.0, sizes.1)
+        })?;
         paths.truncate(np as usize);
         modes.truncate(nm as usize);
         return Ok(Config { paths, modes });
@@ -484,7 +495,11 @@ pub(super) fn primary_mode() -> Option<(Mode, Option<u16>)> {
     let cfg = query(QDC_ONLY_ACTIVE_PATHS).ok()?;
     let mut displays = Displays::new();
     cfg.paths.iter().find_map(|p| {
-        if !active(p) || displays.is_virtual(p) {
+        if !active(p)
+            || !p.targetInfo.targetAvailable.as_bool()
+            || displays.is_virtual(p)
+            || displays.monitor(p) == Monitor::Missing
+        {
             return None;
         }
         let m = source_mode(&cfg, p)?;

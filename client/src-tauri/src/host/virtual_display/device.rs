@@ -175,6 +175,24 @@ fn prop_change(
     }
 }
 
+/// 分辨率、刷新率和缩放一起保存，避免读到两次更新拼出的参数。
+pub(super) fn last_primary() -> Option<(Mode, Option<u16>)> {
+    let value: String = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(RECORD, KEY_READ)
+        .ok()?
+        .get_value("LastPrimary")
+        .ok()?;
+    serde_json::from_str(&value).ok()
+}
+
+pub(super) fn save_primary(mode: Mode, scale: Option<u16>) -> Result<()> {
+    let value = serde_json::to_string(&(mode, scale))?;
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(RECORD, KEY_WRITE)?
+        .set_value("LastPrimary", &value)?;
+    Ok(())
+}
+
 /// 防窥撤下了本机的显示器、还没恢复（进程意外退出时下次启动按它恢复，见 `super::recover`）
 pub(super) fn was_isolated() -> bool {
     RegKey::predef(HKEY_LOCAL_MACHINE)

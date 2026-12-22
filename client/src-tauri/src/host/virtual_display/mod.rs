@@ -63,6 +63,8 @@ mod layout;
 mod mac;
 pub(super) use layout::ExtensionLayout;
 #[cfg(windows)]
+mod listener;
+#[cfg(windows)]
 mod manager;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod plan;
@@ -106,6 +108,7 @@ const REPORT_EXPIRY: Duration = Duration::from_secs(5);
 
 /// 像素尺寸和刷新率。逐屏 DPI 由管理线程在模式切换后单独处理。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
 pub struct Mode {
     pub width: u32,
     pub height: u32,
@@ -637,6 +640,25 @@ pub fn available() -> bool {
     false
 }
 
+/// 有驱动时提前记录主屏，避免首次连接时显示器已经关掉。
+pub(super) fn start() {
+    #[cfg(windows)]
+    if device::usable() {
+        manager::recover();
+        let mut w = HUB.wants.lock().unwrap();
+        w.set_usable(true);
+        start_manager(&mut w);
+    }
+}
+
+#[cfg(windows)]
+fn start_manager(w: &mut Wanted) {
+    if !w.running {
+        w.stopping = false;
+        w.running = manager::spawn();
+    }
+}
+
 /// 会话开始：有会话就要有显示器可看（补屏）
 pub fn join(session_id: u64) -> Lease {
     let usable = available();
@@ -651,9 +673,8 @@ pub fn join(session_id: u64) -> Lease {
         w.curtain = privacy;
     }
     #[cfg(windows)]
-    if (usable || saver::supported()) && !w.running {
-        w.stopping = false;
-        w.running = manager::spawn();
+    if usable || saver::supported() {
+        start_manager(&mut w);
     }
     // 补屏、防窥都在 mac 的管理线程上
     #[cfg(target_os = "macos")]

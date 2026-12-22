@@ -59,6 +59,9 @@ fn sdr_white(display: &[u16; 32]) -> Option<f32> {
         GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut npaths, &mut nmodes)
             .ok()
             .ok()?;
+        if npaths == 0 || nmodes == 0 {
+            return None;
+        }
         let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); npaths as usize];
         let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nmodes as usize];
         QueryDisplayConfig(

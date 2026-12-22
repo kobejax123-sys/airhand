@@ -1,6 +1,6 @@
 //! 管理虚拟显示器的线程（Windows）：每一轮看一眼现在的样子，按 [`Plan`] 走一步（见 `super::plan`）。
 //!
-//! 有会话的时候第一个会话加入时启动，进程退出时（[`super::shutdown`]）恢复原样再结束。改显示设置、启用停用设备
+//! 驱动可用时随被控端启动，否则在首个会话加入时按需启动，进程退出时（[`super::shutdown`]）恢复原样再结束。改显示设置、启用停用设备
 //! 都要几百毫秒到几秒，放在自己的线程上，不挡会话的任务；改完了告诉会话（`Hub::displays`），
 //! 会话马上重新列出显示器，不等定时检查。
 
@@ -24,8 +24,6 @@ use crate::host::{capture, desktop, dpi_aware};
 const BUSY: Duration = Duration::from_millis(500);
 /// 有会话的时候多久看一次（发现显示器关了电源）
 const WATCH: Duration = Duration::from_secs(1);
-/// 没事的时候多久看一次（有会话加入、开关防窥都会马上叫醒它）
-const IDLE: Duration = Duration::from_secs(30);
 /// 启用之后这么久虚拟显示器还没出来，防窥就算失败
 const APPEAR: Duration = Duration::from_secs(15);
 /// 查不到显示设置时，先这么多次每 [`BUSY`] 再看一次，之后每 5 秒
@@ -46,6 +44,7 @@ pub(super) fn spawn() -> bool {
 
 fn run() {
     info!("virtual display manager started");
+    let mut listener = None;
     let mut plan = Plan::new(device::was_isolated());
     let mut blocker: Option<Blocker> = None;
     let mut enabled_at: Option<Instant> = None;
@@ -55,8 +54,8 @@ fn run() {
     // 连着几次启用虚拟显示器没起来
     let mut enable_failures = 0u32;
     // 最近看到的本机主显示器的分辨率：虚拟显示器用一样的
-    let mut mode = Mode::default();
-    let mut primary_scale = None;
+    let mut saved = device::last_primary();
+    let (mut mode, mut primary_scale) = saved.unwrap_or_default();
     // 这次启用之后已经把虚拟显示器换成了 `mode`
     let mut mode_set = false;
     // 驱动只在启用时读配置。快速换分辨率重连时，上一块虚拟屏可能还没撤掉。
@@ -113,9 +112,10 @@ fn run() {
             if stopping {
                 break;
             }
-            wait(IDLE);
+            wait_for_change();
             continue;
         }
+        listener.get_or_insert_with(super::listener::start);
         if wants.privacy && blocker.is_none() {
             match Blocker::start() {
                 Ok(b) => blocker = Some(b),
@@ -169,6 +169,10 @@ fn run() {
             if stopping {
                 break;
             }
+            if !live && !plan.isolated && enabled != Some(true) && look_failures >= LOOK_TRIES {
+                wait_for_change();
+                continue;
+            }
             // 插拔时常常查不到（拔掉 HDMI 时见过 ERROR_GEN_FAILURE）。先很快再看，一直查不到就慢下来。
             wait(if look_failures < LOOK_TRIES {
                 BUSY
@@ -180,11 +184,24 @@ fn run() {
         let physical = facts.as_ref().is_some_and(|f| f.physical_active);
         if physical
             && !plan.isolated
+            && facts
+                .as_ref()
+                .is_some_and(|f| !f.virtual_active || f.extended)
             && !(wants.privacy && enabled == Some(true) && configured.is_some())
             && let Some((m, scale)) = topology::primary_mode()
         {
+            // 同一模式下暂时读不到 DPI 时保留上次的倍率。
+            if scale.is_some() || mode != m {
+                primary_scale = scale;
+            }
             mode = m;
-            primary_scale = scale;
+            if saved != Some((mode, primary_scale)) {
+                if let Err(e) = device::save_primary(mode, primary_scale) {
+                    warn!("can't save the primary display settings: {e:#}");
+                } else {
+                    saved = Some((mode, primary_scale));
+                }
+            }
         }
         // 只有独立扩展屏通过握手指定宽高。普通桌面的选择不会开启防窥或改变本机分辨率。
         let size = layout.map(|l| l.size);
@@ -460,17 +477,17 @@ fn run() {
                 break;
             }
         }
-        let period = if enable_failures >= LOOK_TRIES {
-            Duration::from_secs(5)
+        if enable_failures >= LOOK_TRIES {
+            wait(Duration::from_secs(5));
         } else if busy {
-            BUSY
+            wait(BUSY);
         } else if wants.privacy || wants.sessions || enabled == Some(true) {
-            WATCH
+            wait(WATCH);
         } else {
-            IDLE
-        };
-        wait(period);
+            wait_for_change();
+        }
     }
+    drop(listener);
     drop(blocker);
     let mut w = HUB.wants.lock().unwrap();
     w.running = false;
@@ -521,6 +538,13 @@ fn scale_and_read(settings: Settings, primary: Option<u16>, mut state: State) ->
 
 fn still_empty() -> bool {
     HUB.wants.lock().unwrap().capture(Instant::now()) == Capture::Empty
+}
+
+/// 空闲时只等显示设置变化、会话或退出。检查 poked，避免漏掉查询期间的通知。
+fn wait_for_change() {
+    let w = HUB.wants.lock().unwrap();
+    let mut w = HUB.wake.wait_while(w, |w| !w.poked && !w.stopping).unwrap();
+    w.poked = false;
 }
 
 /// 等 `period`，有人叫醒（会话加入、离开，开关防窥，要退出了）就提前回来
