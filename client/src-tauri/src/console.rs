@@ -235,6 +235,7 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         // 控制台自己显示和服务器的连接，托盘只显示被控端的
         report: None,
         clipboard: Some(|| Box::new(clipboard::ClipSync::new())),
+        clipboard_image: Some(clipboard::copied_image),
         session: session_guard(),
         #[cfg(target_os = "macos")]
         video: crate::metal::output(&app),

@@ -169,6 +169,18 @@ fn read_clip() -> Result<Option<Clip>, arboard::Error> {
     unreachable!()
 }
 
+/// 本机剪贴板里的图片（PNG）；不是图片、读不了时为 `None`。阻塞
+pub fn copied_image() -> Option<bytes::Bytes> {
+    match read_clip() {
+        Ok(Some(Clip::Image { png, .. })) => Some(png),
+        Ok(_) => None,
+        Err(e) => {
+            debug!("reading the clipboard image failed: {e}");
+            None
+        }
+    }
+}
+
 fn retry_write(current: impl Fn() -> bool, mut write: impl FnMut() -> bool) -> bool {
     for attempt in 0..3 {
         if !current() {

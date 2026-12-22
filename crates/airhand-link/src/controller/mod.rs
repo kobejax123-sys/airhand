@@ -1069,6 +1069,19 @@ impl ControllerService {
         Ok(())
     }
 
+    /// 终端贴图：把图片放进被控端的剪贴板，等它放好（放不了也算）。终端会话平时不同步剪贴板
+    pub async fn paste_image(&self, sid: u32, png: Bytes) -> Result<(), Problem> {
+        let files = {
+            let sessions = self.inner.sessions.lock().unwrap();
+            let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+            s.files.clone()
+        };
+        if files.offer_image(png).is_some() {
+            files.ready().await;
+        }
+        Ok(())
+    }
+
     /// 被控端剪贴板里最新的文件（网页版、Android：界面收到 [`SessionEvent::ClipboardFiles`] 之后从这里取）。
     /// 编号不是 `clip` 的（已经被新的取代了）不给
     pub fn remote_files(&self, sid: u32, clip: u32) -> Result<RemoteOffer, Problem> {

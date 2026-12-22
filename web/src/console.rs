@@ -73,6 +73,7 @@ async fn run(socket: WebSocket, app: Arc<App>, peer: SocketAddr) {
         }),
         report: None,
         clipboard: None,
+        clipboard_image: None,
         session: None,
         video: None,
     };

@@ -43,6 +43,9 @@
 //! * 被控端复制了文件（`SessionEvent::ClipboardFiles`），控制台要下载：`remoteList` 答 `{"entries", "error"}`；
 //!   `remoteRead`（不带 id，带 `req`）答二进制的 `FILE_CHANNEL | req | 错误 | 数据`；读完了 `remoteClose`。
 //!
+//! 终端贴图（`pasteImage`，桌面版）：终端里的程序读的是被控端的剪贴板，按下贴图键时先把本机剪贴板里的图片放过去，
+//! 控制台等到回答再发这个键。
+//!
 //! 控制台收到画面后发确认（累积确认，连着到的几帧只确认最后一帧）；原生画面由会话入队时确认。
 
 use std::sync::{Arc, Mutex};
@@ -98,6 +101,8 @@ pub const FILE_CHANNEL: u32 = u32::MAX;
 const NO_ERROR: u32 = u32::MAX;
 /// 控制台一次最多读这么多（两个方向一样）
 const FILE_CHUNK: u32 = 1 << 20;
+/// 终端贴图最多等这么久（读剪贴板、传图、被控端放好）。等不到时控制台照样发贴图键
+const PASTE_IMAGE_WAIT: Duration = Duration::from_secs(10);
 /// 等控制台回答（列目录、一块数据）最多这么久
 const FILE_WAIT: Duration = Duration::from_secs(60);
 
@@ -123,6 +128,9 @@ pub struct Setup {
     /// 桌面版：本服务同步这台电脑的剪贴板，每个会话一个（[`Frontend::Desktop`]）。
     /// `None`：控制台自己同步（浏览器，[`Frontend::Browser`]）
     pub clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
+    /// 桌面版：读这台电脑剪贴板里的图片（PNG，没有图片时为 `None`），给终端贴图用（[`Call::PasteImage`]）。
+    /// 在阻塞的线程上调用
+    pub clipboard_image: Option<fn() -> Option<Bytes>>,
     /// 每个会话从开始连接到结束（连不上、断开）一直拿着它返回的东西，例如 macOS 桌面版在远程控制期间暂停 AWDL
     /// （客户端的 `awdl.rs`）。`None`：没有要做的
     pub session: Option<fn() -> SessionGuard>,
@@ -256,6 +264,10 @@ pub enum Call {
     OfferFiles {
         sid: u32,
         items: Vec<FileEntry>,
+    },
+    /// 终端贴图：这台电脑剪贴板里是图片时放进被控端的剪贴板，放好了（或者没有图片、等不到）才回答
+    PasteImage {
+        sid: u32,
     },
     /// 回答服务的 `fileList`
     FileListed {
@@ -420,6 +432,7 @@ where
         out,
         info: setup.info,
         clipboard: setup.clipboard,
+        clipboard_image: setup.clipboard_image,
         session: setup.session,
         video: setup.video,
         tasks: JoinSet::new(),
@@ -570,6 +583,7 @@ struct Console {
     out: Outbox,
     info: Value,
     clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
+    clipboard_image: Option<fn() -> Option<Bytes>>,
     session: Option<fn() -> SessionGuard>,
     video: Option<Arc<dyn NativeVideo>>,
     /// 进行中的 `connect`；控制台关闭时一起中止
@@ -796,6 +810,38 @@ impl Console {
                 self.svc
                     .offer_files(sid, Arc::new(files))
                     .map(|()| Value::Null)
+            }
+            Call::PasteImage { sid } => {
+                let Some(read) = self.clipboard_image else {
+                    return self.out.reply(req.id, Ok(Value::Null));
+                };
+                let (svc, out) = (self.svc.clone(), self.out.clone());
+                self.tasks.spawn(async move {
+                    let paste = async {
+                        match tokio::task::spawn_blocking(read).await {
+                            Ok(Some(png)) => {
+                                debug!(sid, bytes = png.len(), "pasting the clipboard image");
+                                svc.paste_image(sid, png).await
+                            }
+                            Ok(None) => {
+                                debug!(sid, "no image in the clipboard to paste");
+                                Ok(())
+                            }
+                            Err(e) => {
+                                debug!(sid, "reading the clipboard image failed: {e}");
+                                Ok(())
+                            }
+                        }
+                    };
+                    let r = tokio::time::timeout(PASTE_IMAGE_WAIT, paste)
+                        .await
+                        .unwrap_or_else(|_| {
+                            debug!(sid, "the host didn't take the pasted image in time");
+                            Ok(())
+                        });
+                    out.reply(req.id, r.map(|()| Value::Null));
+                });
+                return;
             }
             Call::FileListed {
                 req: r,
@@ -1297,6 +1343,7 @@ mod tests {
             info: json!({ "version": "1" }),
             report: None,
             clipboard: None,
+            clipboard_image: None,
             session: None,
             video: None,
         };
@@ -1381,6 +1428,7 @@ mod tests {
             info: json!({}),
             report: None,
             clipboard: None,
+            clipboard_image: None,
             session: Some(guard),
             video: None,
         };

@@ -760,7 +760,7 @@ export type AppWindowAction =
 
 /** sid、画面通道和文件请求编号都只在这一条连接内唯一。 */
 export type SessionLink = Pick<Backend,
-  "view" | "connect" | "command" | "offerFiles" | "remoteList" | "remoteRead" | "remoteClose"
+  "view" | "connect" | "command" | "offerFiles" | "pasteImage" | "remoteList" | "remoteRead" | "remoteClose"
   | "serverStatus" | "onServerStatus" | "onHostOnline">;
 
 export interface SessionTarget {
@@ -835,6 +835,8 @@ export interface Backend {
    * （由 `files` 读）；桌面版的本机剪贴板由 Rust 端自己同步，只有拖放走这里
    */
   offerFiles(sid: number, files: LocalFiles): Promise<void>;
+  /** 终端贴图（桌面版）：本机剪贴板里是图片时放进被控端的剪贴板，放好了（或者没有图片、等不到）才返回 */
+  pasteImage(sid: number): Promise<void>;
   /** 被控端复制的文件（clipboardFiles 事件）：列出目录 */
   remoteList(sid: number, clip: number, path: string[], recursive: boolean): Promise<FileEntry[]>;
   /** 被控端复制的文件：从 offset 开始最多读 len 字节（`file` 是这边选的编号，一个文件一个；读完了 remoteClose） */

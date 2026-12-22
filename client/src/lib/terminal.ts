@@ -6,7 +6,8 @@
 // * 流量控制：xterm 处理完一段输出才确认（terminalAck）。对方发出去、没确认的输出有上限，`cat` 大文件时输出不会在中间
 //   越积越多，Ctrl+C 也马上起作用；
 // * 复制粘贴：选中文字后 Ctrl+C（macOS 是 ⌘C）复制，没选中时 Ctrl+C 照常发给终端；Ctrl+V（⌘V）、右键粘贴。
-//   Linux 终端的习惯 Ctrl+Shift+C / V 也行。
+//   Linux 终端的习惯 Ctrl+Shift+C / V 也行；
+// * 贴图（桌面版）：Codex、Claude Code 按 Alt+V 时读对方电脑的剪贴板，所以先把本机剪贴板里的图片放过去，再发这个键。
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
@@ -24,7 +25,7 @@ import {
   type TermError,
 } from "./api";
 import { ConnectionAttempt } from "./connection-attempt";
-import { chunks, cut } from "./term-text";
+import { chunks, cut, hasAltV } from "./term-text";
 import { t } from "./i18n";
 import { problemText } from "./messages";
 import { NativeTerminal } from "./native-terminal";
@@ -202,6 +203,8 @@ export class TerminalSession {
   private acked = 0;
   private ackTimer: number | undefined;
   private openTimer: number | undefined;
+  /** 正在把图片放进对方的剪贴板：这期间的输入（从贴图键开始）排在这里 */
+  private held: string[] | null = null;
 
   constructor(target: SessionTarget, code: string, saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey">, pairing?: string | null, standalone = false) {
     this.server = target.server;
@@ -218,7 +221,10 @@ export class TerminalSession {
     this.element = document.createElement("div");
     this.element.className = "term-host";
     this.native = standalone ? new NativeTerminal({
-      input: (data) => this.input(data),
+      input: (data) => {
+        if (hasAltV(data)) this.pasteImage();
+        this.input(data);
+      },
       resize: () => this.scheduleResize(),
       written: (offset) => this.outputProcessed(this.termId, offset),
       close: () => this.nativeClosing ??= this.endNativeTerminal(),
@@ -647,6 +653,10 @@ export class TerminalSession {
 
   /** 键盘输入、粘贴 */
   private input(data: string) {
+    if (this.held) {
+      this.held.push(data);
+      return;
+    }
     if (this.sid === null || this.termState !== "open" || !data) return;
     if (this.processed < this.replay && this.processed < this.received) return;
     // 太长的粘贴截掉（控制台和对方之间的队列放不下）
@@ -670,6 +680,10 @@ export class TerminalSession {
   /** 复制粘贴的快捷键（见文件开头）。返回 false：xterm 不处理这个键 */
   private onKey(e: KeyboardEvent): boolean {
     if (!this.term || e.type !== "keydown") return true;
+    if (e.code === "KeyV" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.repeat) {
+      this.pasteImage();
+      return true;
+    }
     const mod = OS === "mac" ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
     if (!mod || e.altKey) return true;
     if (e.code === "KeyC" && (e.shiftKey || this.term.hasSelection())) {
@@ -680,6 +694,17 @@ export class TerminalSession {
     // 粘贴：交给浏览器（xterm 在粘贴事件里处理，括号粘贴模式也由它加）
     if (e.code === "KeyV") return false;
     return true;
+  }
+
+  /** 贴图（见文件开头）。贴图键本身随后才到 input，排进 held；没有图片、放不过去时也照样发 */
+  private pasteImage() {
+    if (api.kind !== "desktop" || this.held || this.sid === null || this.termState !== "open") return;
+    const held: string[] = [];
+    this.held = held;
+    void this.link.pasteImage(this.sid).catch(() => {}).then(() => {
+      this.held = null;
+      for (const data of held) this.input(data);
+    });
   }
 
   private async copySelection() {

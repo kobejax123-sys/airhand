@@ -7,7 +7,7 @@
 //!     （`airhand.exe --terminal`），终端开在它里面，被控端经它的标准输入输出收发（见 [`helper`]）。ConPTY 的宿主和
 //!     里面的程序得是同一个用户，SYSTEM 开的伪终端里跑不了用户的程序；
 //! * 终端会话的平台部分（[`TerminalSession`]）：不采集、不编码，只发 Hello，控制端确认了握手就在托盘里显示它，
-//!   会话期间电脑不因为空闲而睡眠（显示器照常熄灭）。
+//!   会话期间电脑不因为空闲而睡眠（显示器照常熄灭）。控制端贴图时把图片放进本机剪贴板，终端里的程序从那里读。
 //!
 //! 本机用户可以在托盘菜单里关掉"允许远程终端"（config.toml 的 `remote_terminal`，默认开着）：之后终端会话在握手里
 //! 就被拒绝，开着的终端马上结束。用什么 shell 可以在 config.toml 里改（`terminal_shell`）。
@@ -35,6 +35,7 @@ use tracing::info;
 
 use super::gate::DesktopGate;
 use super::power;
+use crate::clipboard::ClipSync;
 use crate::config;
 use crate::status::StatusHub;
 
@@ -140,6 +141,8 @@ pub struct TerminalSession {
     identity: Option<(Arc<DesktopGate>, IpAddr, Admitted)>,
     /// 本机用户关掉了"允许远程终端"：会话结束
     allowed: watch::Receiver<bool>,
+    /// 控制端贴过图才有。写剪贴板的任务要它活着
+    clip: Option<ClipSync>,
     _up: Option<power::StayUp>,
 }
 
@@ -154,6 +157,7 @@ impl TerminalSession {
             out,
             identity: Some(identity),
             allowed: ALLOWED.subscribe(),
+            clip: None,
             _up: None,
         }
     }
@@ -192,8 +196,17 @@ impl Platform for TerminalSession {
         Ok(())
     }
 
-    /// 终端的请求不到这里（会话自己处理）；画面、输入这些终端会话用不上
-    async fn request(&mut self, _req: Request) -> Result<()> {
+    /// 终端的请求不到这里（会话自己处理）；除了贴图，画面、输入这些终端会话用不上
+    async fn request(&mut self, req: Request) -> Result<()> {
+        if let Request::ClipboardFiles(offer) = req {
+            if offer.image().is_some() {
+                self.clip
+                    .get_or_insert_with(ClipSync::new)
+                    .apply_files(offer);
+            } else {
+                offer.ready();
+            }
+        }
         Ok(())
     }
 

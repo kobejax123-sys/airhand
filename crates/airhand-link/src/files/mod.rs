@@ -159,10 +159,12 @@ impl Files {
 
     /// 本机最新的公告对方还没放好时等它放好（最多 `wait`）。返回 `true`：没有在等的，或者等到了
     pub async fn await_ready(&self, wait: Duration) -> bool {
-        let mut rx = self.0.pending.subscribe();
-        tokio::time::timeout(wait, rx.wait_for(Option::is_none))
-            .await
-            .is_ok()
+        tokio::time::timeout(wait, self.ready()).await.is_ok()
+    }
+
+    /// 同 [`Files::await_ready`]，一直等
+    pub(crate) async fn ready(&self) {
+        let _ = self.0.pending.subscribe().wait_for(Option::is_none).await;
     }
 
     /// 本机最新的公告对方还没放好

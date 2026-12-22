@@ -493,6 +493,10 @@ export class ConsoleLink {
     await this.call<void>("offerFiles", { sid, items: files.items() });
   }
 
+  async pasteImage(sid: number): Promise<void> {
+    await this.call<void>("pasteImage", { sid });
+  }
+
   async remoteList(sid: number, clip: number, path: string[], recursive: boolean): Promise<FileEntry[]> {
     const r = await this.call<{ entries: FileEntry[]; error: FileError | null }>("remoteList", {
       sid,
