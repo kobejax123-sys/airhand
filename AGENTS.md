@@ -46,7 +46,7 @@ Airhand 是跨平台低延迟远程桌面系统。同一个客户端可以作为
 
 - 桌面安装包从构建环境读取 `AIRHAND_SERVER` 和 `AIRHAND_SERVER_FP`。打包时使用目标部署的地址和证书指纹，通过环境变量传入。配置入口见[构建文档](docs/building.zh-CN.md#服务器地址和证书指纹)。
 - Windows 完整安装包在 `client/` 运行 `npm run build:windows` 生成。正式发版以 Git 标签为准，由[发布工作流](.github/workflows/release.yml)调用版本同步和更新签名脚本。
-- 本地桌面测试包的版本使用下一次发布版本加 `-beta.N`，同一发布版本的测试包序号从 1 起递增。若清单版本已经发布，先递增补丁号。临时修改 `client/package.json` 和 `client/src-tauri/tauri.conf.json`，构建后恢复，提交时排除临时版本改动。
+- 本地桌面测试包的版本使用下一次发布版本加 `-beta.N`，同一发布版本的测试包序号从 1 起递增。若清单版本已经发布，先递增补丁号。临时修改 `client/package.json`、`client/src-tauri/tauri.conf.json`、`client/src-tauri/Cargo.toml`（程序里显示的版本来自它）和 `client/setup/Cargo.toml`（外层安装器界面显示的版本来自它），构建后恢复这四处以及被 cargo 改写的 `client/src-tauri/Cargo.lock` 和 `client/setup/Cargo.lock`，提交时排除临时版本改动。
 - 图标源文件为 [assets/icon.svg](assets/icon.svg)，生成客户端与托盘图标的命令见[图标](docs/development.zh-CN.md#图标)。
 - 改动对外行为或开发约定时，对照更新相关中英文文档。
 - Agent 创建 Git 提交时，在提交说明末尾空一行，为每位实际参与的 Agent 单独写一行 `Co-authored-by: Agent 名称 <邮箱>`，使用实际署名和邮箱。提交后用 `git log -1 --format=%B` 核对。
