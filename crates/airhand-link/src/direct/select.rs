@@ -9,8 +9,9 @@
 //! * 直连不比中转慢（最多慢 [`PREFER_DIRECT_MS`]：差不多时走直连，省下中转的流量）就换到直连。
 //!   第一次是一量出来就换，之后要一直这样 [`SWITCH_AFTER`] 才换：免得来回切换；
 //! * 中转比直连快出一截（[`back_margin`]）、一直这样 [`SWITCH_BACK_AFTER`]，换回中转；
-//! * 直连 [`dead_after`] 没有回声（断了，或者堵死了），马上换回中转，并且说明在途的帧丢了
+//! * 直连 [`dead_after`] 没有回声，对方也没有确认新发的包（断了，或者堵死了），马上换回中转，并且说明在途的帧丢了
 //!   （[`Switch::lost`]：被控端随即编一个关键帧、不再等那些帧的确认）；之后 [`HOLD_AFTER_LOSS`] 内不换回去。
+//!   只是没有回声不算断：对方正从直连传文件时，回声会丢、会晚到，而发过去的包照样有确认。
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -90,6 +91,8 @@ pub struct Selector {
     policy: RoutePolicy,
     relay: Path,
     direct: Path,
+    /// 对方最近一次确认直连上新发的包（[`Selector::acked`]）
+    direct_acked: Option<Instant>,
     media: Via,
     /// 另一条路从这时起一直比现在走的好
     better_since: Option<Instant>,
@@ -111,6 +114,7 @@ impl Selector {
             policy,
             relay: Path::default(),
             direct: Path::default(),
+            direct_acked: None,
             media: Via::Relay,
             better_since: None,
             hold_until: None,
@@ -173,6 +177,11 @@ impl Selector {
         }
     }
 
+    /// 对方确认了直连上新发的包：两个方向都通着，没有回声也不算断
+    pub fn acked(&mut self, now: Instant) {
+        self.direct_acked = Some(now);
+    }
+
     /// 往直连上写画面失败了，画面的写任务放弃了直连上的流（还没送到的帧随之丢了）：当它断了。
     /// 不管现在走的是哪条路都是一次"断了"：丢了的帧要靠关键帧补上，码率控制也不能再等它们的确认
     pub fn broken(&mut self, now: Instant) -> Switch {
@@ -192,8 +201,11 @@ impl Selector {
             return None;
         }
         let direct_alive = self.direct.alive(now);
+        let direct_acked = self
+            .direct_acked
+            .is_some_and(|t| now.saturating_duration_since(t) < dead_after(self.direct.rtt()));
         let (to, lost) = match self.media {
-            Via::Direct if !direct_alive => (Via::Relay, true),
+            Via::Direct if !direct_alive && !direct_acked => (Via::Relay, true),
             Via::Direct if self.policy == RoutePolicy::PreferDirect => return None,
             Via::Direct => {
                 let (Some(d), Some(r)) = (self.direct.rtt(), self.relay.rtt()) else {

@@ -443,6 +443,7 @@ async fn serve(s: &mut Session, round: u32, conn: Connection, first: RecvStream)
     let mut last_report: Option<(PathReport, Instant)> = None;
     // 往这条直连上写画面失败了（之前报告的都是别的直连的）
     let mut broken = s.paths.broken();
+    let mut rtt = conn.rtt();
     let mut tick = tokio::time::interval(PROBE_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -452,7 +453,14 @@ async fn serve(s: &mut Session, round: u32, conn: Connection, first: RecvStream)
                 let probe = HostDatagram::Probe { t: now_us() };
                 s.datagrams.send_on(Via::Relay, &probe);
                 s.datagrams.send_on(Via::Direct, &probe);
-                sel.decide(Instant::now())
+                let now = Instant::now();
+                // quinn 只在新发的包得到确认时更新 RTT。收到的包数不能用：只断了去的方向时它照样在涨
+                let latest = conn.rtt();
+                if latest != rtt {
+                    rtt = latest;
+                    sel.acked(now);
+                }
+                sel.decide(now)
             }
             e = s.echoes.recv() => {
                 let Some((via, t)) = e else { break };
