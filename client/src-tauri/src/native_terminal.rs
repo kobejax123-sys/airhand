@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::os::windows::io::AsRawHandle;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use airhand_proto::terminal::TermSize;
@@ -33,11 +33,27 @@ use windows::core::w;
 
 const PIPE_ENV: &str = "AIRHAND_TERMINAL_PIPE";
 const EXE_ENV: &str = "AIRHAND_TERMINAL_EXE";
-// 等 GUI 子进程退出，确保转发期间 PowerShell 窗口一直在。
-const START_HELPER: &str = r#"
-    $process = Start-Process -FilePath $env:AIRHAND_TERMINAL_EXE -ArgumentList '--terminal-window' -NoNewWindow -Wait -PassThru
-    exit $process.ExitCode
-"#;
+/// 放远程终端的 Windows Terminal 窗口名：`-w` 在同名窗口里开新标签，窗口被关了才新建
+const WT_WINDOW: &str = "airhand-terminal";
+
+/// PowerShell 单引号字符串里单引号写两遍表示自身
+fn ps_quote(text: &str) -> String {
+    text.replace('\'', "''")
+}
+
+/// 每个标签页里跑的脚本：先把管道名和本程序路径写进环境（复用已存在的窗口时不一定继承本次
+/// 进程的环境），再启动助手并等它退出，确保转发期间窗口一直在
+fn encoded_script(pipe: &str, exe: &Path) -> String {
+    let script = format!(
+        "$env:{PIPE_ENV}='{}'; $env:{EXE_ENV}='{}'; $process = Start-Process -FilePath $env:{EXE_ENV} \
+         -ArgumentList '--terminal-window' -NoNewWindow -Wait -PassThru; exit $process.ExitCode",
+        ps_quote(pipe),
+        ps_quote(&exe.to_string_lossy())
+    );
+    // Windows Terminal 会重新拼接命令行，用 EncodedCommand 保留脚本内容。
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    STANDARD.encode(utf16)
+}
 
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -87,10 +103,6 @@ async fn launch(
     ws: &mut WebSocketStream<TcpStream>,
 ) -> Result<Option<(NamedPipeServer, Option<Child>)>> {
     let exe = std::env::current_exe()?;
-    let script: Vec<_> = START_HELPER.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    // Windows Terminal 会重新拼接命令行，用 EncodedCommand 保留脚本内容。
-    let script = STANDARD.encode(script);
-    let args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", &script];
     let mut shells = crate::powershell::candidates().peekable();
     if let Some((shell, profile)) = shells.peek()
         && !shell.to_string_lossy().contains(';')
@@ -99,11 +111,11 @@ async fn launch(
         let terminal = PathBuf::from(app_data).join(r"Microsoft\WindowsApps\wt.exe");
         if terminal.is_file() {
             let (name, pipe) = private_pipe()?;
+            let script = encoded_script(&name, &exe);
+            let args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", &script];
             // 和 develop_Jax 一样，沿用控制端 Windows Terminal 的 PowerShell 配置文件。
             let started = Command::new(terminal)
-                .env(PIPE_ENV, name)
-                .env(EXE_ENV, &exe)
-                .args(["-w", "new", "new-tab", "--profile", *profile, "--inheritEnvironment"])
+                .args(["-w", WT_WINDOW, "new-tab", "--profile", *profile, "--inheritEnvironment"])
                 .arg(shell)
                 .args(args)
                 .spawn();
@@ -124,11 +136,11 @@ async fn launch(
 
     // 上一个窗口使用独立管道，迟到时也不会接到这里。
     let (name, pipe) = private_pipe()?;
+    let script = encoded_script(&name, &exe);
+    let args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", &script];
     for (shell, _) in shells {
         let child = Command::new(&shell)
             .args(args)
-            .env(PIPE_ENV, &name)
-            .env(EXE_ENV, &exe)
             .creation_flags(CREATE_NEW_CONSOLE.0)
             .kill_on_drop(true)
             .spawn();

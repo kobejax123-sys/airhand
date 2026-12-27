@@ -281,7 +281,7 @@ const en: Record<MsgKey, Msg> = {
 
   "confirm.close.title": "Close the window?",
   "confirm.close.body": (p) =>
-    `${p.n ? `${p.n} remote ${plural(p.n, "connection", "connections")} in tabs will be disconnected. ` : ""}${p.windows ? `${p.windows} separate PowerShell ${plural(p.windows, "window", "windows")} will close and their remote terminals and programs will end. ` : ""}Airhand keeps running in the tray, so this computer can still be controlled.`,
+    `${p.n ? `${p.n} remote ${plural(p.n, "connection", "connections")} in tabs will be disconnected. ` : ""}${p.windows ? `${p.windows} remote ${plural(p.windows, "terminal", "terminals")} will close and their programs will end. ` : ""}Airhand keeps running in the tray, so this computer can still be controlled.`,
   "confirm.close.ok": "Disconnect and close",
   "confirm.newCode.title": "Change the control code?",
   "confirm.newCode.body": "The old code stops working right away, connections controlling this computer end, and paired devices need the pairing code again.",
@@ -356,7 +356,7 @@ const en: Record<MsgKey, Msg> = {
   "connect.customQuality": "Custom quality",
   "connect.terminal": "Terminal",
   "connect.terminalTip": "Command line only, no screen. Closing the tab keeps programs running. Open it again to resume.",
-  "connect.terminalWindowTip": "Starts a new remote terminal in a separate PowerShell window. Closing the window ends the remote terminal and its programs.",
+  "connect.terminalWindowTip": "Starts a new remote terminal in a new tab of the same window as the last one. Closing the tab or the window ends the remote terminal and its programs.",
 
   "devices.title": "My devices",
   "devices.actions": "More actions for {name}",
