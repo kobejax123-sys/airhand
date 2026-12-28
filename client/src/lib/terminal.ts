@@ -11,6 +11,7 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { WebglAddon } from "@xterm/addon-webgl";
 import {
   api,
   toProblem,
@@ -137,6 +138,18 @@ export function createTerminal(fontSize: number, readOnly = false) {
   term.loadAddon(new Unicode11Addon());
   term.unicode.activeVersion = "11";
   return term;
+}
+
+/** 挂到页面上并改用 WebGL 渲染（表格线连得起来）；用不了或上下文丢失时退回默认渲染 */
+export function openTerminal(term: Terminal, element: HTMLElement) {
+  term.open(element);
+  try {
+    const webgl = new WebglAddon();
+    webgl.onContextLoss(() => webgl.dispose());
+    term.loadAddon(webgl);
+  } catch (e) {
+    console.warn("WebGL terminal renderer unavailable", e);
+  }
 }
 
 export class TerminalSession {
@@ -739,7 +752,7 @@ export class TerminalSession {
     this.host = host;
     host.appendChild(this.element);
     if (!this.opened) {
-      this.term.open(this.element);
+      openTerminal(this.term, this.element);
       this.opened = true;
     }
     this.resizeObs = new ResizeObserver(() => this.refit());

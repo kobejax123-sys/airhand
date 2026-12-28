@@ -5,7 +5,7 @@ import { api, type LocalTerminal } from "../lib/api";
 import { t, useT } from "../lib/i18n";
 import { OS } from "../lib/platform";
 import { store } from "../lib/store";
-import { createTerminal } from "../lib/terminal";
+import { createTerminal, openTerminal } from "../lib/terminal";
 import { IconClose, IconTerminal, IconTrash } from "./Icons";
 import { GlassSelect } from "./LiquidGlass";
 
@@ -53,7 +53,7 @@ function Output({ number }: { number: number }) {
     const host = api.host!;
     const term = createTerminal(14, true);
     if (OS === "win") term.options.windowsPty = { backend: "conpty", buildNumber: 22000 };
-    term.open(ref.current!);
+    openTerminal(term, ref.current!);
     let stopped = false;
     let timer: number;
     let offset = 0;

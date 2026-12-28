@@ -210,7 +210,6 @@ p {
     .grid, .dialog, .term-choices, .local-term-output) {
   scrollbar-width: none;
 }
-.xterm .xterm-scrollable-element > .scrollbar { display: none; }
 .settings-body {
   --scroll-thumb: color-mix(in srgb, var(--text-2) 62%, transparent);
   --scroll-track: transparent;
