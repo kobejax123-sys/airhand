@@ -451,6 +451,9 @@ pub fn displays() -> Result<Vec<DisplayInfo>> {
 const DESKTOP_FORMATS: [DXGI_FORMAT; 2] =
     [DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT];
 
+/// 打开后这么久之内的全黑首帧丢掉
+const BLACK_FIRST_FRAME: Duration = Duration::from_secs(1);
+
 pub struct DxgiCapturer {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
@@ -464,6 +467,8 @@ pub struct DxgiCapturer {
     gpu: Option<Arc<D3dSource>>,
     staging: Option<(ID3D11Texture2D, u32, u32)>,
     first: bool,
+    /// 打开或原地重开的时刻
+    opened: Instant,
     shape_buf: Vec<u8>,
     /// 桌面复制上一次报告的硬件光标是否可见（不可见时每一帧都用 [`software_cursor`] 再看一次）
     hw_cursor: bool,
@@ -580,6 +585,7 @@ impl DxgiCapturer {
             gpu,
             staging: None,
             first: true,
+            opened: Instant::now(),
             shape_buf: Vec::new(),
             hw_cursor: true,
             desktop: o.desc.DesktopCoordinates,
@@ -665,6 +671,7 @@ impl Capturer for DxgiCapturer {
         self.desktop = o.desc.DesktopCoordinates;
         self.rotation = rotation;
         self.first = true;
+        self.opened = Instant::now();
         self.reopened = true;
         self.hw_cursor = true;
         self.last = None;
@@ -760,9 +767,6 @@ impl Capturer for DxgiCapturer {
             }
             return Ok(update);
         };
-        self.first = false;
-        self.reopened = false;
-
         let mut frame = match copied {
             Copied::Gpu(frame) => frame,
             Copied::Staging(staging, w, h) => {
@@ -782,6 +786,20 @@ impl Capturer for DxgiCapturer {
                 frame
             }
         };
+        // 新建的桌面复制第一次交付的可能是全黑画面，发出去控制端会闪一下。
+        // 只在刚打开时丢：屏幕本来就是黑的话，过后照常发
+        if self.first
+            && self.opened.elapsed() < BLACK_FIRST_FRAME
+            && frame
+                .pixels()
+                .is_ok_and(|p| p.chunks_exact(4).all(|px| px[..3] == [0, 0, 0]))
+        {
+            tracing::info!("dropped a black first frame");
+            self.reopened = false;
+            return Ok(update);
+        }
+        self.first = false;
+        self.reopened = false;
         // 采集时间用画面真正呈现的时刻（LastPresentTime），比"复制完成的时刻"更准，
         // 声音包也用同一个时钟（QPC），音画同步就靠这两个时间戳对齐
         if let Some(t) = crate::host::clock::from_qpc(info.LastPresentTime) {
