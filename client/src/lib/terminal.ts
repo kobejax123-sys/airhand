@@ -96,29 +96,29 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-/** 终端的配色：和控制台的深色界面一致 */
+/** 终端的配色：Campbell（Windows Terminal 默认方案） */
 const THEME = {
-  background: "#0b0d14",
-  foreground: "#e3e6ef",
-  cursor: "#aab8ff",
-  cursorAccent: "#0b0d14",
-  selectionBackground: "rgba(124, 149, 255, 0.35)",
-  black: "#1b1e28",
-  red: "#ff5d6c",
-  green: "#35d49a",
-  yellow: "#f5b84a",
-  blue: "#7c95ff",
-  magenta: "#c792ea",
-  cyan: "#5ccfe6",
-  white: "#d5d8e2",
-  brightBlack: "#5c6370",
-  brightRed: "#ff7a86",
-  brightGreen: "#5ee3b0",
-  brightYellow: "#ffcc6b",
-  brightBlue: "#9aaeff",
-  brightMagenta: "#dcb0f5",
-  brightCyan: "#86e1f0",
-  brightWhite: "#ffffff",
+  background: "#0c0c0c",
+  foreground: "#cccccc",
+  cursor: "#cccccc",
+  cursorAccent: "#0c0c0c",
+  selectionBackground: "rgba(255, 255, 255, 0.3)",
+  black: "#0c0c0c",
+  red: "#c50f1f",
+  green: "#13a10e",
+  yellow: "#c19c00",
+  blue: "#0037da",
+  magenta: "#881798",
+  cyan: "#3a96dd",
+  white: "#cccccc",
+  brightBlack: "#767676",
+  brightRed: "#e74856",
+  brightGreen: "#16c60c",
+  brightYellow: "#f9f1a5",
+  brightBlue: "#3b78ff",
+  brightMagenta: "#b4009e",
+  brightCyan: "#61d6d6",
+  brightWhite: "#f2f2f2",
 };
 
 /** 被控端查看和远程交互使用同一种渲染器。本机观察者不接键盘，也不答复终端查询。 */
