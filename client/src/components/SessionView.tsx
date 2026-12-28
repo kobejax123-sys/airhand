@@ -242,7 +242,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const MouseIcon = MOUSE_ICONS[s.mouseMode];
   // 同时看着好几个显示器（多屏）
   const showingAll = s.allDisplays && s.shown.length > 1;
-  const usingVirtual = (showingAll ? s.shown : [s.currentDisplay]).some((i) => s.displays[i]?.isVirtual);
+  const tagDisplays = showingAll ? s.shown : [s.currentDisplay];
+  const usingVirtual = tagDisplays.some((i) => s.displays[i]?.isVirtual);
+  const displayNames = tagDisplays.map((i) => s.displays[i]?.name).filter(Boolean).join(", ");
+  const displayHint = t(usingVirtual ? "session.virtualDisplayHint" : "session.physicalDisplayHint");
   const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
   const rttClass = rtt == null ? "" : rtt < 60 ? "good" : rtt < 150 ? "ok" : "bad";
 
@@ -312,7 +315,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           {live && s.displays.length > 0 && (
             <span
               className={`tag ${usingVirtual ? "virtual" : ""}`}
-              title={t(usingVirtual ? "session.virtualDisplayHint" : "session.physicalDisplayHint")}
+              title={displayNames ? `${displayNames}\n${displayHint}` : displayHint}
             >
               <IconMonitor size={13} />
               <span className="tag-text">{t(usingVirtual ? "session.virtualDisplay" : "session.physicalDisplay")}</span>

@@ -57,19 +57,21 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
   const live = s.state === "live";
   const st = s.stats;
   const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
+  const tagDisplay = live ? s.displays[display] : undefined;
+  const tagHint = t(tagDisplay?.isVirtual ? "session.virtualDisplayHint" : "session.physicalDisplayHint");
 
   return (
     <>
       {!seamless && <SessionToolbar fullscreen={fullscreen} popout application={s.application}>
         <span className={`dot ${s.state}`} />
         <span className="popout-title ellipsis" title={title}>{title}</span>
-        {live && s.displays[display] && (
+        {tagDisplay && (
           <span
-            className={`tag ${s.displays[display].isVirtual ? "virtual" : ""}`}
-            title={t(s.displays[display].isVirtual ? "session.virtualDisplayHint" : "session.physicalDisplayHint")}
+            className={`tag ${tagDisplay.isVirtual ? "virtual" : ""}`}
+            title={tagDisplay.name ? `${tagDisplay.name}\n${tagHint}` : tagHint}
           >
             <IconMonitor size={13} />
-            <span className="tag-text">{t(s.displays[display].isVirtual ? "session.virtualDisplay" : "session.physicalDisplay")}</span>
+            <span className="tag-text">{t(tagDisplay.isVirtual ? "session.virtualDisplay" : "session.physicalDisplay")}</span>
           </span>
         )}
         <span className="popout-stats">
