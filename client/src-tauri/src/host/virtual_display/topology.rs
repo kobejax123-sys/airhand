@@ -121,13 +121,33 @@ enum Monitor {
     Unknown,
 }
 
+/// 显卡的归属：Airhand 自己的虚拟显卡、别的 `ROOT\` 虚拟显卡、或普通物理显卡
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Adapter {
+    Airhand,
+    OtherVirtual,
+    Physical,
+}
+
+fn classify_adapter(path: &str) -> Adapter {
+    let upper = path.to_uppercase();
+    let ours = INSTANCE.replace('\\', "#").to_uppercase();
+    if upper.contains(&ours) {
+        Adapter::Airhand
+    } else if upper.starts_with(r"\\?\ROOT#") {
+        Adapter::OtherVirtual
+    } else {
+        Adapter::Physical
+    }
+}
+
 /// 认得出哪些输出接着虚拟显示器、显示器还在不在。每次查询显示设置用一个新的：每块显卡、每个输出只问一次
 /// （同一个输出在好几条路径上：每个源配每个输出），记下的只对这次查到的有效
 struct Displays {
     /// Airhand 建的设备的设备节点（不在时为 `None`）
     airhand_node: Option<u32>,
-    /// 按 LUID：这块显卡就是 Airhand 建的设备
-    adapters: HashMap<i64, bool>,
+    /// 按 LUID：这块显卡的归属
+    adapters: HashMap<i64, Adapter>,
     /// 按输出：接着的显示器
     monitors: HashMap<Target, Monitor>,
 }
@@ -149,14 +169,23 @@ impl Displays {
             .or_insert_with(|| monitor(p.targetInfo.adapterId, p.targetInfo.id, self.airhand_node))
     }
 
+    fn adapter(&mut self, adapter: LUID) -> Adapter {
+        *self.adapters.entry(luid_key(adapter)).or_insert_with(|| {
+            adapter_path(adapter)
+                .map(|p| classify_adapter(&p))
+                .unwrap_or(Adapter::Physical)
+        })
+    }
+
     /// 这条路径的输出接着虚拟显示器：显卡就是 Airhand 建的设备，或者显示器挂在它下面（见模块说明）
     fn is_virtual(&mut self, p: &DISPLAYCONFIG_PATH_INFO) -> bool {
-        let adapter = p.targetInfo.adapterId;
-        let dedicated = *self.adapters.entry(luid_key(adapter)).or_insert_with(|| {
-            let ours = INSTANCE.replace('\\', "#");
-            adapter_path(adapter).is_some_and(|p| p.to_uppercase().contains(&ours))
-        });
-        dedicated || self.monitor(p) == Monitor::Airhand
+        self.adapter(p.targetInfo.adapterId) == Adapter::Airhand
+            || self.monitor(p) == Monitor::Airhand
+    }
+
+    /// 这条路径的输出挂在别的 `ROOT\` 虚拟显卡下（例如 UU 远程等）
+    fn is_other_virtual(&mut self, p: &DISPLAYCONFIG_PATH_INFO) -> bool {
+        !self.is_virtual(p) && self.adapter(p.targetInfo.adapterId) == Adapter::OtherVirtual
     }
 }
 
@@ -498,6 +527,7 @@ pub(super) fn primary_mode() -> Option<(Mode, Option<u16>)> {
         if !active(p)
             || !p.targetInfo.targetAvailable.as_bool()
             || displays.is_virtual(p)
+            || displays.is_other_virtual(p)
             || displays.monitor(p) == Monitor::Missing
         {
             return None;
@@ -667,6 +697,8 @@ pub(super) fn describe() -> String {
         let monitor = displays.monitor(p);
         let kind = if displays.is_virtual(p) {
             "virtual"
+        } else if displays.is_other_virtual(p) {
+            "other-virtual"
         } else {
             "local"
         };
@@ -816,7 +848,7 @@ mod tests {
         };
         let mut displays = Displays {
             airhand_node: None,
-            adapters: HashMap::from([(0, false)]),
+            adapters: HashMap::from([(0, Adapter::Physical)]),
             monitors: HashMap::from([
                 ((0, 1), Monitor::Other),
                 ((0, 2), Monitor::Other),
@@ -888,7 +920,7 @@ mod tests {
         vdd.targetInfo.id = 2;
         let mut displays = Displays {
             airhand_node: None,
-            adapters: HashMap::from([(luid_key(panel.targetInfo.adapterId), false)]),
+            adapters: HashMap::from([(luid_key(panel.targetInfo.adapterId), Adapter::Physical)]),
             monitors: HashMap::from([
                 (target(&panel), Monitor::Other),
                 (target(&vdd), Monitor::Airhand),
@@ -897,6 +929,26 @@ mod tests {
         assert!(!displays.is_virtual(&panel));
         assert!(displays.is_virtual(&vdd));
         assert!(!displays.is_virtual(&panel));
+    }
+
+    #[test]
+    fn classify_adapter_distinguishes_airhand_other_virtual_and_physical() {
+        assert_eq!(
+            classify_adapter(r"\\?\ROOT#AIRHANDVIRTUALDISPLAY#0000#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}"),
+            Adapter::Airhand
+        );
+        assert_eq!(
+            classify_adapter(r"\\?\root#airhandvirtualdisplay#0000#{guid}"),
+            Adapter::Airhand
+        );
+        assert_eq!(
+            classify_adapter(r"\\?\ROOT#DISPLAY#0000#{5b45201d-f2f2-4f3b-85bb-30ff1f953599}"),
+            Adapter::OtherVirtual
+        );
+        assert_eq!(
+            classify_adapter(r"\\?\PCI#VEN_10DE&DEV_2C05#4&1234&0&0008#{guid}"),
+            Adapter::Physical
+        );
     }
 
     /// 只读：列出现在的显示器、哪些是虚拟的（`cargo test --lib list_displays -- --ignored --nocapture`）

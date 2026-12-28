@@ -456,6 +456,11 @@ trait Capturer {
 
     /// 订阅者期望的最高帧率变化。由系统按帧率推送画面的采集器（macOS）据此调整，其余忽略。
     fn set_fps(&mut self, _fps: u8) {}
+
+    /// 尝试在原显卡设备上重开采集，成功时可复用纹理池和硬件编码器。
+    fn reopen(&mut self, _index: u8) -> bool {
+        false
+    }
 }
 
 /// 系统显示器，或这次门户授权选中的屏幕。不能在不同授权之间复用采集或缓存的最后一帧。
@@ -703,9 +708,11 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 }
                 // 常见于：分辨率变化、UAC/锁屏导致的桌面切换、显卡驱动重置
                 info!(screen = index, "capture interrupted, reopening: {e:#}");
-                cap = None;
-                // 池里的纹理属于旧的设备，重新打开之后用不上了（会话还拿着的帧不受影响）
-                pool = FramePool::default();
+                if !c.reopen(index) {
+                    cap = None;
+                    // 池里的纹理属于旧的设备，重新打开之后用不上了（会话还拿着的帧不受影响）
+                    pool = FramePool::default();
+                }
                 std::thread::sleep(Duration::from_millis(50));
             }
         }

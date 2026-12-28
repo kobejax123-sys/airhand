@@ -454,6 +454,10 @@ const DESKTOP_FORMATS: [DXGI_FORMAT; 2] =
 pub struct DxgiCapturer {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
+    /// 打开时所在的显卡 LUID；重开时显卡没变且设备未丢失则只重建 `dup`，复用硬件编码器
+    luid: Option<u64>,
+    /// 上一次原地 `reopen` 之后还没成功抓到过一帧；再失败就退回重建整个 D3D11 设备
+    reopened: bool,
     dup: IDXGIOutputDuplication,
     pixels: hdr::DesktopPixels,
     /// 画面留在显卡上（显卡支持视频处理器时）；`None` 时每帧读回内存
@@ -475,6 +479,38 @@ pub struct DxgiCapturer {
     drawn_fresh: bool,
     /// 把光标那一块读回来用的 staging 纹理
     pointer_staging: PointerStaging,
+}
+
+fn duplicate_output(
+    output: &IDXGIOutput1,
+    device: &ID3D11Device,
+    index: u8,
+) -> Result<(IDXGIOutputDuplication, Rotation)> {
+    unsafe {
+        let dup = match output.cast::<IDXGIOutput5>() {
+            Ok(o5) => match o5.DuplicateOutput1(device, 0, &DESKTOP_FORMATS) {
+                Ok(d) => d,
+                Err(e) => {
+                    tracing::debug!(
+                        "DuplicateOutput1 failed ({}), trying DuplicateOutput",
+                        e.code()
+                    );
+                    output.DuplicateOutput(device).context("DuplicateOutput")?
+                }
+            },
+            Err(_) => output.DuplicateOutput(device).context("DuplicateOutput")?,
+        };
+        let desc = dup.GetDesc();
+        if !DESKTOP_FORMATS.contains(&desc.ModeDesc.Format) {
+            let format = desc.ModeDesc.Format;
+            bail!("unsupported desktop pixel format: {format:?}");
+        }
+        let rotation = Rotation::from_dxgi(desc.Rotation);
+        if rotation != Rotation::None {
+            tracing::info!(index, ?rotation, "the display is rotated");
+        }
+        Ok((dup, rotation))
+    }
 }
 
 /// 把光标那一块从显卡上读回来用的 staging 纹理（够大就接着用）
@@ -532,52 +568,27 @@ impl DxgiCapturer {
             tracing::info!("no D3D11 video support, frames will be read back from the GPU");
             None
         };
-        unsafe {
-            let dup = match o.output.cast::<IDXGIOutput5>() {
-                Ok(o5) => match o5.DuplicateOutput1(&device, 0, &DESKTOP_FORMATS) {
-                    Ok(d) => d,
-                    Err(e) => {
-                        tracing::debug!(
-                            "DuplicateOutput1 failed ({}), trying DuplicateOutput",
-                            e.code()
-                        );
-                        o.output
-                            .DuplicateOutput(&device)
-                            .context("DuplicateOutput")?
-                    }
-                },
-                Err(_) => o
-                    .output
-                    .DuplicateOutput(&device)
-                    .context("DuplicateOutput")?,
-            };
-            let desc = dup.GetDesc();
-            if !DESKTOP_FORMATS.contains(&desc.ModeDesc.Format) {
-                let format = desc.ModeDesc.Format;
-                bail!("unsupported desktop pixel format: {format:?}");
-            }
-            let rotation = Rotation::from_dxgi(desc.Rotation);
-            if rotation != Rotation::None {
-                tracing::info!(index, ?rotation, "the display is rotated");
-            }
-            Ok(Self {
-                device,
-                ctx,
-                dup,
-                pixels: hdr::DesktopPixels::new(o.desc.DeviceName),
-                gpu,
-                staging: None,
-                first: true,
-                shape_buf: Vec::new(),
-                hw_cursor: true,
-                desktop: o.desc.DesktopCoordinates,
-                rotation,
-                pointer: Pointer::default(),
-                last: None,
-                drawn_fresh: false,
-                pointer_staging: PointerStaging::default(),
-            })
-        }
+        let luid = adapter_luid(&o.adapter).ok();
+        let (dup, rotation) = duplicate_output(&o.output, &device, index)?;
+        Ok(Self {
+            device,
+            ctx,
+            luid,
+            reopened: false,
+            dup,
+            pixels: hdr::DesktopPixels::new(o.desc.DeviceName),
+            gpu,
+            staging: None,
+            first: true,
+            shape_buf: Vec::new(),
+            hw_cursor: true,
+            desktop: o.desc.DesktopCoordinates,
+            rotation,
+            pointer: Pointer::default(),
+            last: None,
+            drawn_fresh: false,
+            pointer_staging: PointerStaging::default(),
+        })
     }
 
     fn staging(&mut self, w: u32, h: u32) -> Result<ID3D11Texture2D> {
@@ -626,6 +637,41 @@ enum Copied {
 }
 
 impl Capturer for DxgiCapturer {
+    fn reopen(&mut self, index: u8) -> bool {
+        if self.reopened {
+            return false;
+        }
+        let Some(luid) = self.luid else {
+            return false;
+        };
+        if unsafe { self.device.GetDeviceRemovedReason() }.is_err() {
+            return false;
+        }
+        crate::host::desktop::follow();
+        let Ok(outs) = outputs() else {
+            return false;
+        };
+        let Some(o) = outs.get(index as usize) else {
+            return false;
+        };
+        if adapter_luid(&o.adapter).ok() != Some(luid) {
+            return false;
+        }
+        let Ok((dup, rotation)) = duplicate_output(&o.output, &self.device, index) else {
+            return false;
+        };
+        self.dup = dup;
+        self.pixels = hdr::DesktopPixels::new(o.desc.DeviceName);
+        self.desktop = o.desc.DesktopCoordinates;
+        self.rotation = rotation;
+        self.first = true;
+        self.reopened = true;
+        self.hw_cursor = true;
+        self.last = None;
+        self.drawn_fresh = false;
+        true
+    }
+
     fn next(
         &mut self,
         timeout: Duration,
@@ -715,6 +761,7 @@ impl Capturer for DxgiCapturer {
             return Ok(update);
         };
         self.first = false;
+        self.reopened = false;
 
         let mut frame = match copied {
             Copied::Gpu(frame) => frame,
