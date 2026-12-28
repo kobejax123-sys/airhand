@@ -106,6 +106,19 @@ impl D3dSource {
     pub fn luid(&self) -> u64 {
         self.luid
     }
+
+    /// 现在拿设备锁要等多久（编码超时时记日志用）
+    pub fn lock_wait(&self) -> Duration {
+        let Ok(mt) = self.ctx.cast::<ID3D11Multithread>() else {
+            return Duration::ZERO;
+        };
+        let started = Instant::now();
+        unsafe {
+            mt.Enter();
+            mt.Leave();
+        }
+        started.elapsed()
+    }
 }
 
 /// 显卡的 LUID，按 `MFT_ENUM_ADAPTER_LUID` 的方式拼成 64 位（低 32 位是 LowPart）
@@ -700,14 +713,17 @@ impl Capturer for DxgiCapturer {
         }
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut res: Option<IDXGIResource> = None;
-        if let Err(e) = unsafe {
-            self.dup
-                .AcquireNextFrame(timeout.as_millis() as u32, &mut info, &mut res)
-        } {
-            if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
+        // 设备开了多线程保护，带超时的 AcquireNextFrame 等待期间占着设备锁，同一设备上的编码器会超时：
+        // 只查不等，在锁外睡
+        let deadline = Instant::now() + timeout;
+        while let Err(e) = unsafe { self.dup.AcquireNextFrame(0, &mut info, &mut res) } {
+            if e.code() != DXGI_ERROR_WAIT_TIMEOUT {
+                return Err(anyhow!("AcquireNextFrame: {e}"));
+            }
+            if Instant::now() >= deadline {
                 return Ok(CaptureUpdate::default());
             }
-            return Err(anyhow!("AcquireNextFrame: {e}"));
+            std::thread::sleep(Duration::from_millis(1));
         }
         let mut update = CaptureUpdate::default();
 

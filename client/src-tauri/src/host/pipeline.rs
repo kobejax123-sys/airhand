@@ -537,6 +537,21 @@ fn run(
                     "encoding failed, recreating the encoder: {err:#}"
                 );
                 if e.uses_gpu() {
+                    #[cfg(windows)]
+                    if let Some(g) = &frame.gpu {
+                        // 采样几次取最大值：单次可能正好赶上锁空着
+                        let max = (0..5)
+                            .map(|_| {
+                                std::thread::sleep(Duration::from_millis(10));
+                                g.d3d().lock_wait()
+                            })
+                            .max()
+                            .unwrap_or_default();
+                        warn!(
+                            max_wait_ms = max.as_millis() as u64,
+                            "D3D11 device lock wait after the GPU encode failure"
+                        );
+                    }
                     gpu_failures += 1;
                 } else if e.info().hardware {
                     hw_failures += 1;
