@@ -1,0 +1,11 @@
+# systemd 用户服务，放到 ~/.config/systemd/user/。先手动运行一次带 --server 和 --fingerprint 保存配置
+[Unit]
+Description=Airhand headless host (remote terminal)
+
+[Service]
+ExecStart=%h/.local/bin/airhand-host run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

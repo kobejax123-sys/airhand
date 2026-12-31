@@ -560,6 +560,21 @@ On a Windows controller, enable **Open remote terminals in a separate PowerShell
 - Swipe, use an external mouse wheel or scroll with two fingers on a trackpad to see earlier output. Programs that request mouse input (such as Pi in fullscreen mode) receive wheel events; other full-screen programs receive arrow keys. Pinch to change the text size (remembered), long-press (or **Copy text** in the menu) for a page with the recent output where you can select part of it or copy it all. Paste is on the key bar and in the menu
 - Back keeps the connection open. Use the home cards to switch computers. **Disconnect and keep all terminals** in the menu or **Disconnect** on the home card detaches all tabs on that computer. They resume automatically next time. **End terminal** ends only the selected tab
 
+#### Linux without a graphical session
+
+The desktop app cannot run on a server without a graphical session. Build `airhand-host`, a terminal-only host, from source (no root needed):
+
+```bash
+cd host-cli && cargo build --release
+install -D -m 755 target/release/airhand-host ~/.local/bin/airhand-host
+~/.local/bin/airhand-host run --server host:port --fingerprint FINGERPRINT   # saves the settings; press Ctrl+C once connected
+install -D -m 644 airhand-host.service ~/.config/systemd/user/airhand-host.service
+systemctl --user enable --now airhand-host
+~/.local/bin/airhand-host show
+```
+
+Run `airhand-host` without arguments for a management screen (in Chinese): service and connection status, control and pairing codes, removing paired devices, changing the pairing code or relay server, and starting or stopping the service. Changing settings or pairings restarts the service. `show` prints the control code and pairing code. The controller must use the same relay server and choose **Terminal**; remote desktop and other sessions are ended immediately. The identity, pairings and control code are kept in `~/.config/airhand-host/` (readable only by you, not encrypted). Too many wrong pairing codes lock pairing: stop the service, run `airhand-host new-pairing`, then start it again. Restarting the service ends all terminals. To keep it running after logout, the account needs lingering enabled (`loginctl enable-linger`). Pasting screenshots is not supported.
+
 ## Language
 
 The main window and the tray menu are available in **English** and **Simplified Chinese**. By default the client follows the system display language: Chinese if it is Chinese, English otherwise. Switch any time under Language / 语言 in Settings → General. The choice is saved in `config.toml` (`language`) and used from then on; delete that line to follow the system language again.

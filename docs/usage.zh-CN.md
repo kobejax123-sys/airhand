@@ -560,6 +560,21 @@ Windows 控制端可以在 **设置 → 本机**打开**用独立 PowerShell 窗
 - 上下滑动、滚动外接鼠标滚轮或在触控板上双指滚动，查看前面的输出。程序请求鼠标时（如全屏模式的 Pi）会收到滚轮事件；其他全屏程序收到上下键。双指捏合改字号（会记住），长按（或者菜单里的**复制文字**）打开最近的输出，可以选中一段复制，也可以全部复制。粘贴在快捷键栏和菜单里
 - 返回首页不会断开，可以用首页卡片切换电脑。菜单里的**断开并保留全部终端**或首页卡片的**断开**会断开这台电脑的所有标签，下次打开时自动接回。**结束终端**只结束当前标签里的程序
 
+#### 无图形界面的 Linux
+
+没有图形界面的服务器装不了桌面版，可以从源码构建只提供远程终端的 `airhand-host`（不需要 root）：
+
+```bash
+cd host-cli && cargo build --release
+install -D -m 755 target/release/airhand-host ~/.local/bin/airhand-host
+~/.local/bin/airhand-host run --server host:port --fingerprint FINGERPRINT   # 保存配置，确认连上后按 Ctrl+C
+install -D -m 644 airhand-host.service ~/.config/systemd/user/airhand-host.service
+systemctl --user enable --now airhand-host
+~/.local/bin/airhand-host show
+```
+
+直接运行 `airhand-host` 打开管理界面：查看服务与连接状态、控制码和配对码，移除已配对设备，换配对码，改中转服务器，启停服务。改配置或配对记录会重启服务。`show` 显示控制码和配对码。控制端要连同一台中转服务器，并选**远程终端**；选远程桌面等会话会被直接结束。身份、配对信息和控制码存在 `~/.config/airhand-host/`（仅本人可读，不加密）。配对码输错太多次会锁定：停掉服务，运行 `airhand-host new-pairing`，再启动。重启服务会结束所有终端。退出登录后要继续运行，账号需开启 linger（`loginctl enable-linger`）。不支持贴截图。
+
 ## 界面语言
 
 主窗口和托盘菜单支持**简体中文**和**英文**。默认跟随系统显示语言：系统是中文就用中文，否则用英文。可以在主窗口的设置 → 通用里的“Language / 语言”随时切换。选的语言记在 `config.toml` 里（`language`），以后一直用它；删掉这一项就重新跟随系统语言。

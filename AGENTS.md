@@ -19,6 +19,7 @@ Airhand 是跨平台低延迟远程桌面系统。同一个客户端可以作为
 | `client/` | 桌面和网页共用的控制台前端，后端适配在 `src/lib/backend/`。运行 `npm test`。 |
 | `client/src-tauri/` | 桌面客户端 Rust 端，负责采集、编解码、输入和系统集成。运行 `cargo test --lib`。 |
 | `client/setup/` | 独立的 Windows 安装器工作区，构建入口见[Windows 说明](docs/building.zh-CN.md#windows-说明)。 |
+| `host-cli/` | 独立的无图形界面 Linux 被控端（只提供远程终端）。运行 `cargo test`。 |
 | `web/` | 网页控制台服务，提供静态前端和 WebSocket。运行 `cargo test`。 |
 | `android/`、`ios/` | Android 和 iOS 应用。各自的 `native/` 是独立 Cargo 工作区，分别通过 JNI 和 C ABI 封装 `airhand-mobile`。平台测试见[开发与测试](docs/development.zh-CN.md#测试)。 |
 
